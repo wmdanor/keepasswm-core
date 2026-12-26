@@ -1,0 +1,516 @@
+#![deny(unsafe_code)]
+
+mod protocol;
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::ptr;
+
+use crate::protocol::Status;
+
+/// C ABI status code indicating success.
+pub const KPWM_STATUS_OK: i32 = Status::Ok.as_raw();
+/// C ABI status code indicating invalid pointers, framing, UTF-8, JSON, or values.
+pub const KPWM_STATUS_BAD_INPUT: i32 = Status::BadInput.as_raw();
+/// C ABI status code indicating an unrecognized operation or unsupported rules version.
+pub const KPWM_STATUS_UNKNOWN_OP: i32 = Status::UnknownOp.as_raw();
+/// C ABI status code indicating an unexpected internal failure or caught panic.
+pub const KPWM_STATUS_INTERNAL_ERROR: i32 = Status::InternalError.as_raw();
+
+/// Execute a core operation with a UTF-8 JSON request and return a UTF-8 JSON response.
+///
+/// # Safety
+/// - `input_ptr` must be valid for reads of `input_len` contiguous bytes for the duration
+///   of this call (when `input_len` is within `1..=KPWM_MAX_INPUT_BYTES`).
+/// - `out_ptr` and `out_len` must be valid, properly aligned, non-overlapping writable
+///   pointers for the duration of this call.
+/// - On `KPWM_STATUS_OK`, the caller owns `(*out_ptr, *out_len)` and must release it
+///   exactly once via [`kpwm_core_free`].
+#[allow(
+    unsafe_code,
+    reason = "C ABI entry point is the single designated FFI boundary"
+)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kpwm_core_call(
+    input_ptr: *const u8,
+    input_len: usize,
+    out_ptr: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    catch_ffi_status(|| {
+        // SAFETY: Caller upholds validity of non-null, aligned out pointers.
+        unsafe { init_out_params(out_ptr, out_len)? };
+
+        if input_ptr.is_null() || !protocol::is_valid_input_len(input_len) {
+            return Err(Status::BadInput);
+        }
+
+        // SAFETY: `input_ptr` is non-null, `u8` has alignment 1, and `input_len` is
+        // validated to be in `1..=MAX_INPUT_BYTES` (well below `isize::MAX`).
+        let input_bytes = unsafe { std::slice::from_raw_parts(input_ptr, input_len) };
+        let output_bytes = protocol::dispatch_json(input_bytes)?;
+
+        // SAFETY: `init_out_params` succeeded, so both pointers are non-null and aligned.
+        unsafe { write_output(output_bytes, out_ptr, out_len) }
+    })
+}
+
+/// Free a buffer previously returned by [`kpwm_core_call`] or [`kpwm_core_version`].
+///
+/// Passing `(NULL, 0)` is a safe no-op returning `KPWM_STATUS_OK`.
+///
+/// # Safety
+/// - When `ptr` is non-null, `(ptr, len)` must be the exact pair previously returned by
+///   [`kpwm_core_call`] or [`kpwm_core_version`], and must not have been freed already.
+#[allow(
+    unsafe_code,
+    reason = "C ABI deallocator must reclaim Rust-allocated Box<[u8]> buffers"
+)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kpwm_core_free(ptr: *mut u8, len: usize) -> i32 {
+    catch_ffi_status(|| {
+        if ptr.is_null() {
+            return if len == 0 {
+                Ok(())
+            } else {
+                Err(Status::BadInput)
+            };
+        }
+
+        if len == 0 || isize::try_from(len).is_err() {
+            return Err(Status::BadInput);
+        }
+
+        let slice_ptr = ptr::slice_from_raw_parts_mut(ptr, len);
+        // SAFETY: Caller passes the exact `(ptr, len)` produced by `write_output` via
+        // `Box::<[u8]>::into_raw`, freeing it at most once.
+        unsafe {
+            drop(Box::from_raw(slice_ptr));
+        }
+        Ok(())
+    })
+}
+
+/// Return library version metadata and supported operations as a UTF-8 JSON object.
+///
+/// # Safety
+/// - `out_ptr` and `out_len` must be valid, properly aligned, non-overlapping writable
+///   pointers for the duration of this call.
+/// - On `KPWM_STATUS_OK`, the caller owns `(*out_ptr, *out_len)` and must release it
+///   exactly once via [`kpwm_core_free`].
+#[allow(
+    unsafe_code,
+    reason = "C ABI entry point is the single designated FFI boundary"
+)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kpwm_core_version(out_ptr: *mut *mut u8, out_len: *mut usize) -> i32 {
+    catch_ffi_status(|| {
+        // SAFETY: Caller upholds validity of non-null, aligned out pointers.
+        unsafe { init_out_params(out_ptr, out_len)? };
+
+        let output_bytes = protocol::version_json()?;
+
+        // SAFETY: `init_out_params` succeeded, so both pointers are non-null and aligned.
+        unsafe { write_output(output_bytes, out_ptr, out_len) }
+    })
+}
+
+fn catch_ffi_status<F>(operation: F) -> i32
+where
+    F: FnOnce() -> Result<(), Status>,
+{
+    match catch_unwind(AssertUnwindSafe(operation)) {
+        Ok(Ok(())) => Status::Ok.as_raw(),
+        Ok(Err(status)) => status.as_raw(),
+        Err(_) => Status::InternalError.as_raw(),
+    }
+}
+
+#[allow(
+    unsafe_code,
+    reason = "Initializes caller-provided C out-parameters after null and alignment checks"
+)]
+unsafe fn init_out_params(out_ptr: *mut *mut u8, out_len: *mut usize) -> Result<(), Status> {
+    let ptr_valid = !out_ptr.is_null() && out_ptr.is_aligned();
+    let len_valid = !out_len.is_null() && out_len.is_aligned();
+
+    if ptr_valid {
+        // SAFETY: `out_ptr` is non-null, aligned, and caller-provided writable storage.
+        unsafe {
+            out_ptr.write(ptr::null_mut());
+        }
+    }
+    if len_valid {
+        // SAFETY: `out_len` is non-null, aligned, and caller-provided writable storage.
+        unsafe {
+            out_len.write(0);
+        }
+    }
+
+    if ptr_valid && len_valid {
+        Ok(())
+    } else {
+        Err(Status::BadInput)
+    }
+}
+
+#[allow(
+    unsafe_code,
+    reason = "Transfers ownership of a Box<[u8]> buffer to the C caller via raw pointers"
+)]
+unsafe fn write_output(
+    bytes: Vec<u8>,
+    out_ptr: *mut *mut u8,
+    out_len: *mut usize,
+) -> Result<(), Status> {
+    if bytes.is_empty() {
+        return Err(Status::InternalError);
+    }
+
+    let boxed = bytes.into_boxed_slice();
+    let len = boxed.len();
+    let raw_ptr = Box::into_raw(boxed).cast::<u8>();
+
+    // SAFETY: Caller verified `out_ptr` and `out_len` are non-null, aligned, and writable.
+    unsafe {
+        out_ptr.write(raw_ptr);
+        out_len.write(len);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(
+    unsafe_code,
+    reason = "Tests exercise the C ABI entry points directly, including under Miri"
+)]
+mod tests {
+    use super::*;
+    use crate::protocol::{MAX_INPUT_BYTES, MAX_PING_MESSAGE_BYTES};
+
+    fn take_output(ptr: *mut u8, len: usize) -> String {
+        assert!(!ptr.is_null());
+        assert!(len > 0);
+        let bytes = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
+        assert_eq!(unsafe { kpwm_core_free(ptr, len) }, KPWM_STATUS_OK);
+        String::from_utf8(bytes).expect("FFI output must be valid UTF-8")
+    }
+
+    #[test]
+    fn abi_constants_match_c_header() {
+        assert_eq!(KPWM_STATUS_OK, 0);
+        assert_eq!(KPWM_STATUS_BAD_INPUT, 1);
+        assert_eq!(KPWM_STATUS_UNKNOWN_OP, 2);
+        assert_eq!(KPWM_STATUS_INTERNAL_ERROR, 3);
+        assert_eq!(MAX_INPUT_BYTES, 16_777_216);
+    }
+
+    #[test]
+    fn version_returns_expected_metadata_and_frees_cleanly() {
+        let mut out_ptr: *mut u8 = ptr::null_mut();
+        let mut out_len: usize = 99;
+
+        let status = unsafe { kpwm_core_version(&raw mut out_ptr, &raw mut out_len) };
+        assert_eq!(status, KPWM_STATUS_OK);
+
+        let text = take_output(out_ptr, out_len);
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(parsed["abi"], 1);
+        assert_eq!(parsed["operations"][0]["op"], "core.ping");
+        assert_eq!(parsed["operations"][0]["rules"][0], 1);
+    }
+
+    #[test]
+    fn version_rejects_null_and_misaligned_out_params() {
+        let mut out_ptr: *mut u8 = ptr::dangling_mut();
+        let mut out_len: usize = 42;
+
+        assert_eq!(
+            unsafe { kpwm_core_version(ptr::null_mut(), &raw mut out_len) },
+            KPWM_STATUS_BAD_INPUT
+        );
+        assert_eq!(out_len, 0);
+
+        assert_eq!(
+            unsafe { kpwm_core_version(&raw mut out_ptr, ptr::null_mut()) },
+            KPWM_STATUS_BAD_INPUT
+        );
+        assert!(out_ptr.is_null());
+
+        let mut buf = [0_u8; 32];
+        #[allow(
+            clippy::cast_ptr_alignment,
+            reason = "intentionally creating misaligned pointers to verify FFI rejection"
+        )]
+        let misaligned_ptr = buf.as_mut_ptr().wrapping_add(1).cast::<*mut u8>();
+        #[allow(
+            clippy::cast_ptr_alignment,
+            reason = "intentionally creating misaligned pointers to verify FFI rejection"
+        )]
+        let misaligned_len = buf.as_mut_ptr().wrapping_add(1).cast::<usize>();
+        let mut valid_len: usize = 7;
+        let mut valid_ptr: *mut u8 = ptr::dangling_mut();
+
+        assert_eq!(
+            unsafe { kpwm_core_version(misaligned_ptr, &raw mut valid_len) },
+            KPWM_STATUS_BAD_INPUT
+        );
+        assert_eq!(valid_len, 0);
+
+        assert_eq!(
+            unsafe { kpwm_core_version(&raw mut valid_ptr, misaligned_len) },
+            KPWM_STATUS_BAD_INPUT
+        );
+        assert!(valid_ptr.is_null());
+    }
+
+    #[test]
+    fn core_ping_round_trips_empty_and_max_length_messages() {
+        let max_msg = "a".repeat(MAX_PING_MESSAGE_BYTES);
+        for message in ["", "hello world", max_msg.as_str()] {
+            let req = serde_json::json!({
+                "op": "core.ping",
+                "rules": 1,
+                "input": { "message": message },
+            })
+            .to_string();
+
+            let mut out_ptr: *mut u8 = ptr::null_mut();
+            let mut out_len: usize = 0;
+            let status = unsafe {
+                kpwm_core_call(req.as_ptr(), req.len(), &raw mut out_ptr, &raw mut out_len)
+            };
+            assert_eq!(status, KPWM_STATUS_OK);
+
+            let text = take_output(out_ptr, out_len);
+            let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(parsed["op"], "core.ping");
+            assert_eq!(parsed["rules"], 1);
+            assert_eq!(parsed["output"]["message"], message);
+        }
+    }
+
+    #[test]
+    fn call_rejects_null_empty_oversized_and_invalid_utf8() {
+        let mut out_ptr: *mut u8 = ptr::dangling_mut();
+        let mut out_len: usize = 55;
+
+        // NULL input pointer
+        assert_eq!(
+            unsafe { kpwm_core_call(ptr::null(), 10, &raw mut out_ptr, &raw mut out_len) },
+            KPWM_STATUS_BAD_INPUT
+        );
+        assert!(out_ptr.is_null());
+        assert_eq!(out_len, 0);
+
+        // Empty input length
+        let sample = b"{}";
+        out_ptr = ptr::dangling_mut();
+        out_len = 55;
+        assert_eq!(
+            unsafe { kpwm_core_call(sample.as_ptr(), 0, &raw mut out_ptr, &raw mut out_len) },
+            KPWM_STATUS_BAD_INPUT
+        );
+        assert!(out_ptr.is_null());
+        assert_eq!(out_len, 0);
+
+        // Oversized input length is rejected before reading memory
+        out_ptr = ptr::dangling_mut();
+        out_len = 55;
+        assert_eq!(
+            unsafe {
+                kpwm_core_call(
+                    sample.as_ptr(),
+                    MAX_INPUT_BYTES + 1,
+                    &raw mut out_ptr,
+                    &raw mut out_len,
+                )
+            },
+            KPWM_STATUS_BAD_INPUT
+        );
+        assert!(out_ptr.is_null());
+        assert_eq!(out_len, 0);
+
+        // Exact MAX_INPUT_BYTES boundary is accepted by length validator
+        assert!(protocol::is_valid_input_len(MAX_INPUT_BYTES));
+        assert!(!protocol::is_valid_input_len(0));
+        assert!(!protocol::is_valid_input_len(MAX_INPUT_BYTES + 1));
+
+        // Invalid UTF-8 bytes
+        let invalid_utf8: [u8; 3] = [0xFF, 0xFE, 0xFD];
+        out_ptr = ptr::dangling_mut();
+        out_len = 55;
+        assert_eq!(
+            unsafe {
+                kpwm_core_call(
+                    invalid_utf8.as_ptr(),
+                    invalid_utf8.len(),
+                    &raw mut out_ptr,
+                    &raw mut out_len,
+                )
+            },
+            KPWM_STATUS_BAD_INPUT
+        );
+        assert!(out_ptr.is_null());
+        assert_eq!(out_len, 0);
+
+        // Null out params
+        assert_eq!(
+            unsafe {
+                kpwm_core_call(
+                    sample.as_ptr(),
+                    sample.len(),
+                    ptr::null_mut(),
+                    &raw mut out_len,
+                )
+            },
+            KPWM_STATUS_BAD_INPUT
+        );
+        assert_eq!(
+            unsafe {
+                kpwm_core_call(
+                    sample.as_ptr(),
+                    sample.len(),
+                    &raw mut out_ptr,
+                    ptr::null_mut(),
+                )
+            },
+            KPWM_STATUS_BAD_INPUT
+        );
+    }
+
+    #[test]
+    fn call_rejects_malformed_json_unknown_fields_and_oversized_ping() {
+        let too_long = "x".repeat(MAX_PING_MESSAGE_BYTES + 1);
+        let too_long_req = serde_json::json!({
+            "op": "core.ping",
+            "rules": 1,
+            "input": { "message": too_long },
+        })
+        .to_string();
+
+        let bad_cases = [
+            "not json",
+            "{}",
+            r#"{"op":"core.ping","rules":1}"#,
+            r#"{"op":"core.ping","rules":"1","input":{"message":"hi"}}"#,
+            r#"{"op":"core.ping","rules":-1,"input":{"message":"hi"}}"#,
+            r#"{"op":"core.ping","rules":1,"input":{"message":"hi"},"extra":true}"#,
+            r#"{"op":"core.ping","rules":1,"input":{"message":"hi","extra":1}}"#,
+            r#"{"op":"core.ping","rules":1,"input":{"message":123}}"#,
+            r#"{"op":"core.ping","rules":1,"input":{}}"#,
+            r#"{"op":"core.ping","rules":1,"input":{"message":"a","message":"b"}}"#,
+            r#"{"op":"core.ping","rules":1,"input":{"message":"hi"}} trailing"#,
+            too_long_req.as_str(),
+        ];
+
+        for case in bad_cases {
+            let mut out_ptr: *mut u8 = ptr::dangling_mut();
+            let mut out_len: usize = 99;
+            let status = unsafe {
+                kpwm_core_call(
+                    case.as_ptr(),
+                    case.len(),
+                    &raw mut out_ptr,
+                    &raw mut out_len,
+                )
+            };
+            assert_eq!(status, KPWM_STATUS_BAD_INPUT, "case failed: {case}");
+            assert!(out_ptr.is_null(), "out_ptr not cleared for: {case}");
+            assert_eq!(out_len, 0, "out_len not cleared for: {case}");
+        }
+    }
+
+    #[test]
+    fn call_rejects_unknown_operation_and_unsupported_rules_version() {
+        let cases = [
+            r#"{"op":"unknown.op","rules":1,"input":{}}"#,
+            r#"{"op":"core.ping","rules":0,"input":{"message":"hi"}}"#,
+            r#"{"op":"core.ping","rules":2,"input":{"message":"hi"}}"#,
+        ];
+
+        for case in cases {
+            let mut out_ptr: *mut u8 = ptr::dangling_mut();
+            let mut out_len: usize = 99;
+            let status = unsafe {
+                kpwm_core_call(
+                    case.as_ptr(),
+                    case.len(),
+                    &raw mut out_ptr,
+                    &raw mut out_len,
+                )
+            };
+            assert_eq!(status, KPWM_STATUS_UNKNOWN_OP, "case failed: {case}");
+            assert!(out_ptr.is_null());
+            assert_eq!(out_len, 0);
+        }
+    }
+
+    #[test]
+    fn forced_panic_inside_call_returns_internal_error_without_aborting() {
+        let req = r#"{"op":"__test.panic","rules":1,"input":{}}"#;
+        let mut out_ptr: *mut u8 = ptr::dangling_mut();
+        let mut out_len: usize = 77;
+
+        let status =
+            unsafe { kpwm_core_call(req.as_ptr(), req.len(), &raw mut out_ptr, &raw mut out_len) };
+        assert_eq!(status, KPWM_STATUS_INTERNAL_ERROR);
+        assert!(out_ptr.is_null());
+        assert_eq!(out_len, 0);
+    }
+
+    #[test]
+    fn free_handles_null_and_invalid_arguments_safely() {
+        assert_eq!(
+            unsafe { kpwm_core_free(ptr::null_mut(), 0) },
+            KPWM_STATUS_OK
+        );
+        assert_eq!(
+            unsafe { kpwm_core_free(ptr::null_mut(), 1) },
+            KPWM_STATUS_BAD_INPUT
+        );
+        assert_eq!(
+            unsafe { kpwm_core_free(ptr::dangling_mut(), 0) },
+            KPWM_STATUS_BAD_INPUT
+        );
+        assert_eq!(
+            unsafe { kpwm_core_free(ptr::dangling_mut(), usize::MAX) },
+            KPWM_STATUS_BAD_INPUT
+        );
+    }
+
+    #[test]
+    fn write_output_rejects_empty_buffer() {
+        let mut out_ptr: *mut u8 = ptr::null_mut();
+        let mut out_len: usize = 0;
+        let result = unsafe { write_output(Vec::new(), &raw mut out_ptr, &raw mut out_len) };
+        assert_eq!(result, Err(Status::InternalError));
+        assert!(out_ptr.is_null());
+        assert_eq!(out_len, 0);
+    }
+
+    #[test]
+    fn calls_are_independent_across_threads() {
+        let handles: Vec<_> = (0..4)
+            .map(|idx| {
+                std::thread::spawn(move || {
+                    let req = format!(
+                        r#"{{"op":"core.ping","rules":1,"input":{{"message":"thread-{idx}"}}}}"#
+                    );
+                    let mut out_ptr: *mut u8 = ptr::null_mut();
+                    let mut out_len: usize = 0;
+                    let status = unsafe {
+                        kpwm_core_call(req.as_ptr(), req.len(), &raw mut out_ptr, &raw mut out_len)
+                    };
+                    assert_eq!(status, KPWM_STATUS_OK);
+                    let text = take_output(out_ptr, out_len);
+                    assert!(text.contains(&format!("thread-{idx}")));
+                })
+            })
+            .collect();
+
+        for handle in handles {
+            handle.join().unwrap();
+        }
+    }
+}
