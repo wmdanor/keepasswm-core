@@ -1,0 +1,44 @@
+{
+  "id": "35_bad_input_min_time_clamp",
+  "description": "Section 7 Strict Input Rejection #8: when history_max_items != 0, two distinct current revisions at MIN_TIME require clamping winner.time - 1 < MIN_TIME and must be rejected with KPWM_STATUS_BAD_INPUT.",
+  "rules": 1,
+  "kind": "bad_input",
+  "expected_status": "BAD_INPUT",
+  "request": {
+    "op": "merge.plan",
+    "rules": 1,
+    "input": {
+      "limits_local": {
+        "history_max_items": 1,
+        "history_max_size": -1
+      },
+      "limits_remote": {
+        "history_max_items": 1,
+        "history_max_size": -1
+      },
+      "entries": [
+        {
+          "id": "34343434343434343434343434343434",
+          "local": {
+            "current": {
+              "time": -62135596800,
+              "digest": "e7bba0cfafbe37d50f8cc510604ad75dc8aceac29b7a1293e368efc954ed4b00",
+              "size": 36
+            },
+            "history": []
+          },
+          "remote": {
+            "current": {
+              "time": -62135596800,
+              "digest": "25cc8a3f627e18cc17e37a09287a52470f1a05ceb118c50e8d51323aa0f173f4",
+              "size": 36
+            },
+            "history": []
+          }
+        }
+      ],
+      "deleted_local": [],
+      "deleted_remote": []
+    }
+  }
+}

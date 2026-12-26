@@ -207,6 +207,42 @@
       },
       "expected_digest": "00daad02d7b9de4f28d8639a852a941531f2014f367428afd64d94fe9b7cb3f3",
       "expected_size": 210
+    },
+    {
+      "id": "xml_invalid_chars_stripped_baseline",
+      "description": "Baseline clean entry matching xml_invalid_chars_stripped after norm_utf8 strips invalid XML control chars and U+FFFE/U+FFFF",
+      "entry_id": "00112233445566778899aabbccddeeff",
+      "content": {
+        "title": "Ctrl",
+        "password": "a\nb",
+        "notes": "x\ny",
+        "custom_strings": {
+          "note": "p\nq"
+        },
+        "tags": [
+          "t1"
+        ]
+      },
+      "expected_digest": "7bd8e6ce5e967184b0f168a2295479d02899e3e9e70d9472cd19447d8ea27a59",
+      "expected_size": 48
+    },
+    {
+      "id": "xml_invalid_chars_stripped",
+      "description": "Invalid XML 1.0 control chars (< 0x20 except tab/LF/CR) and U+FFFE/U+FFFF are stripped before CRLF/CR normalization in norm_utf8, matching baseline digest and size",
+      "entry_id": "00112233445566778899aabbccddeeff",
+      "content": {
+        "title": "Ctrl\u0000",
+        "password": "a\r\u0001\nb",
+        "notes": "x\b\u001f\r\ny",
+        "custom_strings": {
+          "note": "p\ufffe\uffff\rq"
+        },
+        "tags": [
+          "t\u00011"
+        ]
+      },
+      "expected_digest": "7bd8e6ce5e967184b0f168a2295479d02899e3e9e70d9472cd19447d8ea27a59",
+      "expected_size": 48
     }
   ]
 }

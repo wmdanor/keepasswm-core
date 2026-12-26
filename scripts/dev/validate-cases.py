@@ -153,8 +153,16 @@ def _check_limits(obj: Any, ctx: str) -> tuple[int, int]:
     return max_items, max_size
 
 
+_XML_INVALID_CHARS_TABLE = str.maketrans(
+    "",
+    "",
+    "".join(chr(c) for c in range(0x20) if c not in (0x09, 0x0A, 0x0D)) + "\ufffe\uffff",
+)
+
+
 def _normalize_newlines_utf8(text: str) -> bytes:
-    return text.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8")
+    cleaned = text.translate(_XML_INVALID_CHARS_TABLE)
+    return cleaned.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8")
 
 
 def _normalize_color_hex(color: str) -> str:
@@ -797,6 +805,18 @@ def validate_three_device_case(path: Path, data: dict[str, Any]) -> None:
             raise ValidationError(f"{ctx}.expected_final: IDs do not match input ID union")
 
 
+def validate_bad_input_case(path: Path, data: dict[str, Any]) -> None:
+    _require_exact_keys(
+        data, {"id", "description", "rules", "kind", "expected_status", "request"}, path.name
+    )
+    if data["expected_status"] != "BAD_INPUT":
+        raise ValidationError(
+            f"{path.name}: expected_status must be 'BAD_INPUT', got {data['expected_status']!r}"
+        )
+    if not isinstance(data["request"], dict):
+        raise ValidationError(f"{path.name}: request must be a JSON object")
+
+
 def main() -> int:
     if not CASES_DIR.is_dir():
         print(f"ERROR: {CASES_DIR} does not exist", file=sys.stderr)
@@ -817,6 +837,7 @@ def main() -> int:
         seen_case_ids: set[str] = set()
         two_dev_count = 0
         three_dev_count = 0
+        bad_input_count = 0
 
         for path in json_files:
             if path.name == "fingerprints.json":
@@ -844,6 +865,9 @@ def main() -> int:
             elif kind == "three_device":
                 validate_three_device_case(path, data)
                 three_dev_count += 1
+            elif kind == "bad_input":
+                validate_bad_input_case(path, data)
+                bad_input_count += 1
             else:
                 raise ValidationError(f"{path.name}: unknown kind {kind!r}")
 
@@ -853,8 +877,9 @@ def main() -> int:
 
     print(
         f"OK: validated fingerprints.json ({fp_count} vectors), "
-        f"{two_dev_count} two_device cases, and {three_dev_count} three_device cases "
-        f"({two_dev_count + three_dev_count} merge cases total)."
+        f"{two_dev_count} two_device cases, {three_dev_count} three_device cases, and "
+        f"{bad_input_count} bad_input cases "
+        f"({two_dev_count + three_dev_count + bad_input_count} merge cases total)."
     )
     return 0
 

@@ -1,0 +1,70 @@
+{
+  "id": "34_min_time_max_items_zero_succeeds",
+  "description": "Section 6.3 Step 2: when history_max_items=0, the fast path returns before timestamp clamping, so two distinct current revisions at MIN_TIME succeed with history=[] and losing_edits_trimmed=1.",
+  "rules": 1,
+  "kind": "two_device",
+  "input": {
+    "limits_local": {
+      "history_max_items": 0,
+      "history_max_size": -1
+    },
+    "limits_remote": {
+      "history_max_items": 0,
+      "history_max_size": -1
+    },
+    "entries": [
+      {
+        "id": "34343434343434343434343434343434",
+        "local": {
+          "current": {
+            "time": -62135596800,
+            "digest": "e7bba0cfafbe37d50f8cc510604ad75dc8aceac29b7a1293e368efc954ed4b00",
+            "size": 36,
+            "content": {
+              "title": "epoch-b"
+            }
+          },
+          "history": []
+        },
+        "remote": {
+          "current": {
+            "time": -62135596800,
+            "digest": "25cc8a3f627e18cc17e37a09287a52470f1a05ceb118c50e8d51323aa0f173f4",
+            "size": 36,
+            "content": {
+              "title": "epoch-a"
+            }
+          },
+          "history": []
+        }
+      }
+    ],
+    "deleted_local": [],
+    "deleted_remote": []
+  },
+  "expected": {
+    "effective_limits": {
+      "history_max_items": 0,
+      "history_max_size": -1
+    },
+    "entries": [
+      {
+        "id": "34343434343434343434343434343434",
+        "current": {
+          "source": {
+            "side": "local",
+            "kind": "current"
+          },
+          "time": -62135596800,
+          "digest": "e7bba0cfafbe37d50f8cc510604ad75dc8aceac29b7a1293e368efc954ed4b00",
+          "size": 36
+        },
+        "history": []
+      }
+    ],
+    "deleted": [],
+    "local_changed": false,
+    "remote_changed": true,
+    "losing_edits_trimmed": 1
+  }
+}

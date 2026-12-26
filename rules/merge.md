@@ -14,7 +14,7 @@
 - **No secrets cross the boundary:** `keepasswm-core` never receives entry titles, usernames, passwords, notes, attachments, URLs, tags, or custom fields. The host app computes each revision's canonical fingerprint (`kpwm-entry-digest-v1`) and canonical byte size (`kpwm-entry-size-v1`) in-process and passes only `(id, time, digest, size)` metadata plus deletion tombstones.
 - **Fingerprints remain sensitive:** Because `kpwm-entry-digest-v1` is derived from entry secrets, neither `keepasswm-core` nor host apps may log, persist, or transmit digests or entry IDs in diagnostics or error messages.
 - **Pure and deterministic:** `merge.plan` performs no I/O, networking, logging, clock reads, randomness, or global state mutation. Identical inputs always produce byte-for-byte identical outputs.
-- **Out of scope for Version 1:** Group moves/deletions, custom icons table, and database metadata settings (including persisting `HistoryMaxItems`/`HistoryMaxSize` changes into `.kdbx` metadata) remain outside `merge` v1 (planned for module `1b` if cross-platform differences appear).
+- **Out of scope for Version 1:** Group moves/deletions, custom icons table, and database metadata settings other than adopting `output.effective_limits` (`HistoryMaxItems`/`HistoryMaxSize`, which is required by Section 7) remain outside `merge` v1 (planned for module `1b` if cross-platform differences appear).
 
 ---
 
@@ -41,7 +41,7 @@ Both KeePassWM Desktop and KeePassWM Android compute `kpwm-entry-digest-v1` iden
 - `u32(v)`: 4 bytes, unsigned big-endian.
 - `i64(v)`: 8 bytes, signed two's-complement big-endian.
 - `bytes(b)`: `u32(len(b)) || b`.
-- `norm_utf8(s)`: UTF-8 bytes of `s` with line endings normalized (`"\r\n"` and bare `"\r"` both replaced by `"\n"`). (XML 1.0 invalid control characters `< 0x20` other than `\t`, `\n`, `\r`, as well as `U+FFFE`/`U+FFFF`, cannot round-trip through KDBX XML and are stripped during XML canonicalization.)
+- `norm_utf8(s)`: Starting from the UTF-8 bytes of `s`: (1) strip XML 1.0 invalid control characters (`byte < 0x20` other than `0x09` `\t`, `0x0A` `\n`, `0x0D` `\r`) and the UTF-8 encodings of `U+FFFE` (`0xEF 0xBF 0xBE`) and `U+FFFF` (`0xEF 0xBF 0xBF`), then (2) replace `"\r\n"` and bare `"\r"` with `"\n"` (so `"\r\x01\n"` becomes `"\n"`). *(This matches KeePassWM Android `PwEntryMergeUtil.CanonicalizeUtf8Into`; KeePassWM Desktop `Merger.cpp::normalizeNewlinesUtf8` currently implements step (2) only and will add step (1) when adopting these shared vectors.)*
 - `norm_str(s)`: `bytes(norm_utf8(s))`.
 - `trim_ascii(s)`: strip leading and trailing ASCII whitespace (`0x20` space, `0x09` `\t`, `0x0A` `\n`, `0x0D` `\r`, `0x0B` `\v`, `0x0C` `\f`).
 - **Byte-order sorting:** All sorted collections below are ordered ascending by unsigned raw byte comparison (shorter prefix first).
@@ -118,7 +118,7 @@ kpwm-entry-size-v1(entry) =
 3. **Distinct losing revision enters history:** If both sides have a live entry and `loser.digest != winner.digest`, `loser` is added to the history candidate pool. If `loser.digest == winner.digest`, no history item is created from `loser`.
 4. **One history item per distinct content:** History holds at most one item per distinct `digest`. When duplicate digests appear in the candidate pool (including a losing edit that matches an older history item), the maximum clamped `effective_time` is kept.
 5. **Distinct whole-second timestamps strictly earlier than `winner.time`:** No two revisions of an entry share a second, and every history revision has `time < winner.time`. Candidates with `time >= winner.time` are clamped to `winner.time - 1`; collisions are resolved downward to earlier free seconds by the Integrated Max-Digest Heap Sweep.
-6. **History limits applied via Integrated Max-Digest Heap Sweep + greedy-skip size pruning:** Effective limits are resolved independently as the more generous limit of `limits_local` and `limits_remote`. Candidate placement and limit enforcement run together in a single downward sweep so newer and higher-digest revisions take priority, oversized items are skipped without blocking smaller older revisions that still fit, and any dropped distinct losing edit increments `losing_edits_trimmed`.
+6. **History limits applied via Integrated Max-Digest Heap Sweep + greedy-skip size pruning:** Effective limits are resolved independently as the more generous limit of `limits_local` and `limits_remote`. Candidate placement and limit enforcement run together in a single downward sweep over free seconds using a max-digest heap of candidates with `effective_time >= cursor_time` (so a candidate displaced to an earlier second competes with older revisions there that have a higher digest), oversized items are skipped without blocking smaller older revisions that still fit, and any dropped distinct losing edit increments `losing_edits_trimmed`.
 7. **Deletions:**
    - **Delete vs. edit:** Comparing the live side's `edit_time = live.current.time` against the other side's `deletion_time`:
      - If `edit_time >= deletion_time` (including same-second tie `edit_time == deletion_time`), the entry **survives** (stays live) and the superseded deletion tombstone is dropped.
@@ -142,6 +142,7 @@ effective_limit(a, b):
 
 - `effective_limits.history_max_items = effective_limit(limits_local.history_max_items, limits_remote.history_max_items)`
 - `effective_limits.history_max_size  = effective_limit(limits_local.history_max_size,  limits_remote.history_max_size)`
+- Host apps MUST store `effective_limits` into the merged database when applying the plan (see Section 7, "Host App Verification & Applying") so peers with differing or crossed limits converge instead of undoing each other's trimming.
 
 ### 6.2 Per-ID Resolution
 Collect the sorted union of all `id` values across `entries`, `deleted_local`, and `deleted_remote`. For each `id` in ascending lexicographical order:
@@ -169,7 +170,7 @@ Given `(local, remote)` with at least one side non-null, `max_items = effective_
 - If `max_items == 0`:
   - `output.history = []`.
   - If `losing_digest` is `Some(_)`, increment `losing_edits_trimmed` by `1`.
-  - Return `(winner, [])`.
+  - Return `(winner, [])`. *(No candidate timestamps are clamped or placed in this fast path, so `winner.time == MIN_TIME` with a losing revision or history item at `MIN_TIME` succeeds when `max_items == 0`.)*
 
 #### Step 3 — Candidate Pool, Clamping, and Digest Deduplication
 - Build raw candidates from:
@@ -231,7 +232,7 @@ Given `(local, remote)` with at least one side non-null, `max_items = effective_
    *(Comparing `L.history` as a length-preserving sorted sequence of `(time, digest)` pairs ignores arbitrary input list order while detecting any addition, removal, timestamp shift, or deduplication.)*
 3. **Identical deletion tombstones:** The set of `(id, time)` pairs in `output.deleted` equals the set of `(id, time)` pairs in `input.deleted_local`.
 
-Note: `local_changed` and `remote_changed` reflect only entry revisions and deletion tombstones (not database metadata settings such as `limits_local` vs `effective_limits`).
+Note: `local_changed` and `remote_changed` reflect only entry revisions and deletion tombstones (not database metadata settings such as `limits_local` vs `effective_limits`). Hosts still MUST persist `effective_limits` per Section 7 even when `local_changed` is `false` (and upload when `limits_remote != output.effective_limits`).
 
 ---
 
@@ -318,22 +319,31 @@ Note: `local_changed` and `remote_changed` reflect only entry revisions and dele
 
 ### Strict Input Rejection (`KPWM_STATUS_BAD_INPUT`)
 `merge.plan` MUST reject (returning `KPWM_STATUS_BAD_INPUT` with zero output) any request that violates:
-1. Non-UTF-8 bytes, empty or oversized payload (`> KPWM_MAX_INPUT_BYTES`), malformed JSON, positional JSON arrays where objects are expected, duplicate JSON keys, or unknown fields (`#[serde(deny_unknown_fields)]`).
+1. Non-UTF-8 bytes, empty or oversized payload (`> KPWM_MAX_INPUT_BYTES`, 16 MiB; see **Batching Large Databases** below), malformed JSON, positional JSON arrays where objects are expected, duplicate JSON keys, or unknown fields (`#[serde(deny_unknown_fields)]`).
 2. `history_max_items < -1` or `history_max_size < -1` in `limits_local` or `limits_remote`.
 3. Any `id` not matching `^[0-9a-f]{32}$`.
 4. Duplicate `id` within `entries`, within `deleted_local`, or within `deleted_remote`.
 5. Any `entries` element with both `local: null` and `remote: null`.
 6. Same-side contradiction: an `id` with `local != null` in `entries` that also appears in `deleted_local`, or `remote != null` that also appears in `deleted_remote`.
 7. Any `digest` not matching `^[0-9a-f]{64}$`.
-8. Any `time` outside `[MIN_TIME, MAX_TIME]` (`[-62135596800, 253402300799]`), clamping `winner.time - 1 < MIN_TIME` when a candidate has `t >= winner.time`, or attempting to place a fitting history candidate when no free second `>= MIN_TIME` remains (placing the final history item at `MIN_TIME` itself succeeds when no further fitting candidate needs placement).
+8. Any `time` outside `[MIN_TIME, MAX_TIME]` (`[-62135596800, 253402300799]`), or — when `max_items != 0` (after Section 6.3 Step 2) — clamping `winner.time - 1 < MIN_TIME` when a candidate has `t >= winner.time`, or attempting to place a fitting history candidate when no free second `>= MIN_TIME` remains (placing the final history item at `MIN_TIME` itself succeeds when no further fitting candidate needs placement). When `max_items == 0`, Section 6.3 Step 2 returns before clamping, so distinct current revisions at `MIN_TIME` succeed with `history: []` and `losing_edits_trimmed: 1`.
 9. Any negative `size` (must be `u64`).
 10. Digest/size contradiction: two revisions of the same entry having the same `digest` with different `size` values.
 
-### Host App Verification Before Applying
+### Batching Large Databases
+Because Section 6.2 resolves each entry `id` independently, if a full serialized `merge.plan` request exceeds `KPWM_MAX_INPUT_BYTES` (16 MiB / 16,777,216 bytes), the host app splits the sorted union of IDs across multiple requests, each `<= KPWM_MAX_INPUT_BYTES`:
+1. Send the exact same `limits_local` and `limits_remote` in every batch.
+2. Keep each `id`'s `entries` record (`local`/`remote`) and any `deleted_local`/`deleted_remote` tombstone for that same `id` together in the same batch.
+3. Require every batch to return `KPWM_STATUS_OK` and pass **Host App Verification & Applying** below before mutating the database. If any batch fails — or if a single `id` alone exceeds `KPWM_MAX_INPUT_BYTES` — abort the entire merge, leave the database untouched, skip upload, and show an error (never apply partial batches or silently drop revisions).
+4. Combine batch outputs: concatenate `entries` and `deleted` (preserving ascending `id` order), verify `effective_limits` is identical across batches, boolean OR `local_changed` and `remote_changed` across batches, and sum `losing_edits_trimmed` with checked/saturating `u64` addition.
+
+### Host App Verification & Applying
 - On any status other than `KPWM_STATUS_OK`, the host app MUST abort the merge, leave the database untouched, skip upload, and show an error (never fall back silently).
 - Before mutating the database, the host app MUST verify that:
   1. Every `id` sent in `input` appears in either `output.entries` or `output.deleted` (never both, and no unknown `id`s appear).
   2. Every `source` reference points to an existing input revision on the named side (with in-bounds `index` for `"history"`), and its `digest` and `size` match the referenced input revision.
+- When applying a verified plan:
+  3. **Adopt `effective_limits`:** Store `output.effective_limits` into the merged database's `HistoryMaxItems` and `HistoryMaxSize`. If `limits_local != output.effective_limits`, save the updated local database even when `local_changed` is `false`; if `limits_remote != output.effective_limits`, upload the merged database even when `remote_changed` is `false`, so peers with differing or crossed limits converge on one shared limit pair instead of undoing each other's trimming.
 
 ---
 
@@ -344,10 +354,10 @@ Every property below is checked by shared cases (`cases/merge/`) and randomized 
 | Invariant | Guarantee |
 | :--- | :--- |
 | **Same result** | Merging `(A, B)` produces the exact same `effective_limits`, `entries` (`current` and `history` `(time, digest, size)`), `deleted`, and `losing_edits_trimmed` as merging `(B, A)`, with `local_changed` and `remote_changed` swapped. |
-| **Settles** | Merging the merged result `M` (carrying `effective_limits`) with `A` or with `B` produces `local_changed == false` for `M`, guaranteeing zero infinite sync/upload loops. |
+| **Settles** | Merging the merged result `M` (carrying `output.effective_limits` as required by Section 7) with `A` or with `B` produces `local_changed == false` for `M` and keeps `effective_limits`, guaranteeing zero infinite sync/upload loops when hosts adopt `effective_limits`. |
 | **Nothing disappears** | Every distinct content digest from `A` or `B` remains present in `current` or `history`, except what `effective_limits` (`history_max_items` / `history_max_size`) or a strictly newer deletion (`deletion_time > edit_time`) removed. |
-| **The losing edit survives (refined)** | A distinct losing current edit **always survives** in `history` unless (a) `history_max_items` is already completely filled by strictly newer (or tied-second higher-digest) revisions (including `history_max_items == 0`), or (b) its `kpwm-entry-size-v1` exceeds the remaining `history_max_size` budget. Whenever a losing edit is trimmed by history limits, `losing_edits_trimmed` is incremented by `1`. |
-| **Three devices** | Three devices `D1`, `D2`, `D3` (sharing consistent DB limits or adopting `effective_limits`) syncing pairwise in any order converge to one identical state (`D1 == D2 == D3`) in a bounded number of syncs with zero loops. |
+| **The losing edit survives (refined)** | A distinct losing current edit **always survives** in `history` unless (a) `history_max_items` is already completely filled by strictly newer revisions, tied-second higher-digest revisions, or — after the losing edit is displaced to an earlier second — older revisions with a higher digest (including `history_max_items == 0`), or (b) its `kpwm-entry-size-v1` exceeds the remaining `history_max_size` budget. Whenever a losing edit is trimmed by history limits, `losing_edits_trimmed` is incremented by `1`. |
+| **Three devices** | Three devices `D1`, `D2`, `D3` (adopting `output.effective_limits` per Section 7 on each sync) syncing pairwise in any order converge to one identical state (`D1 == D2 == D3`, including `effective_limits`) in a bounded number of syncs with zero loops. |
 | **No invention** | Every revision in `output.entries` originates from an input revision on `local` or `remote` (verified via `source` and `digest`), and only its `time` may shift downward (`assigned_time <= original_time` and `assigned_time < winner.time`). |
 
 ---
@@ -358,17 +368,17 @@ Every property below is checked by shared cases (`cases/merge/`) and randomized 
    - **Decision:** All candidates (local history, remote history, and distinct losing current) enter one pool, clamped to `<= winner.time - 1`, then deduplicated by `digest` keeping `max(effective_time)`.
    - **Rationale:** The losing edit's newer timestamp promotes the duplicate digest ahead of older history items, so the oldest unrelated item is evicted instead of the losing edit.
 
-2. **Consecutive-second revisions with full history** (`cases/merge/09_consecutive_seconds_full_history_loser_survives.json`, `10_consecutive_seconds_full_history_loser_trimmed.json`, `11_same_second_tie_loser_lower_digest_trimmed.json`):
+2. **Consecutive-second revisions with full history** (`cases/merge/09_consecutive_seconds_full_history_loser_survives.json`, `10_consecutive_seconds_full_history_loser_trimmed.json`, `11_same_second_tie_loser_lower_digest_trimmed.json`, `33_displaced_loser_trimmed_by_strictly_older_revision.json`):
    - **Decision:** Integrated Max-Digest Heap Sweep + greedy-skip `history_max_size`, paired with the honest refined losing-edit invariant and `losing_edits_trimmed` monitoring counter ([issue #2](https://github.com/wmdanor/keepasswm-core/issues/2)).
-   - **Rationale:** Unconditionally forcing a losing edit into a full history breaks `Settles` and `Three devices` convergence (causing infinite sync loops). The heap sweep mathematically guarantees 100% `Same result`, `Settles`, and `Three devices` convergence under strict KDBX limits while keeping the losing edit in every case where strictly newer / higher-digest revisions do not already fill the cap.
+   - **Rationale:** Unconditionally forcing a losing edit into a full history breaks `Settles` and `Three devices` convergence (causing infinite sync loops). Ordering the heap by original time instead of `digest` breaks `Settles` once an item shifts to an earlier second. The heap sweep mathematically guarantees 100% `Same result`, `Settles`, and `Three devices` convergence under strict KDBX limits (when hosts adopt `effective_limits`) while keeping the losing edit unless `history_max_items` is filled by strictly newer, tied-second higher-digest, or — after displacement — older higher-digest revisions, or `history_max_size` cannot fit it.
 
 3. **History size limit formula** (`cases/merge/fingerprints.json`, `16_*`..`19_*`):
    - **Decision:** Define canonical `kpwm-entry-size-v1` (Section 4) over the exact canonical fields hashed by `kpwm-entry-digest-v1` (excluding nested history and volatile CustomData), and apply greedy-skip pruning during the downward heap sweep.
    - **Rationale:** Ensures identical fingerprints always produce identical byte sizes on Desktop and Android, and prevents one large attachment revision from silently blocking smaller older revisions that still fit within `history_max_size`.
 
 4. **Conflicting database history limits** (`cases/merge/20_conflicting_db_limits_more_generous_wins.json`, `21_conflicting_db_limits_unlimited_beats_finite.json`):
-   - **Decision:** More generous limit wins independently for `history_max_items` and `history_max_size` (`-1` unlimited beats any finite `>= 0`; otherwise `max(local, remote)`).
-   - **Rationale:** Never silently discards history just because one device has a tighter default limit, and keeps `(local, remote)` completely symmetric.
+   - **Decision:** More generous limit wins independently for `history_max_items` and `history_max_size` (`-1` unlimited beats any finite `>= 0`; otherwise `max(local, remote)`), and host apps MUST persist `output.effective_limits` into the merged database per Section 7.
+   - **Rationale:** Never silently discards history just because one device has a tighter default limit, keeps `(local, remote)` completely symmetric, and prevents crossed limits from looping endlessly across syncs.
 
 5. **Same-second edit changing only `protected` or `exclude_from_reports`** (`cases/merge/29_accepted_ignored_metadata_same_second.json`):
    - **Decision:** Accepted as identical content (`kpwm-entry-digest-v1` intentionally excludes `Protected` and `QualityCheck`/`excludeFromReports`).
@@ -389,14 +399,18 @@ Every property below is checked by shared cases (`cases/merge/`) and randomized 
 All shared test files live under `cases/merge/` and are executed by Desktop (C++), Android (C#), and Core (Rust):
 
 - **`cases/merge/fingerprints.json`**: Fixed cross-platform vectors checking both `kpwm-entry-digest-v1` and `kpwm-entry-size-v1` from plain KDBX entry fields.
-- **`cases/merge/01_*.json` .. `30_*.json`** (`"kind": "two_device"`): Each file carries:
+- **`kind: "two_device"`** (`cases/merge/01_*.json`–`30_*.json`, `33_*.json`, `34_*.json`): Each file carries:
   - `id`, `description`, `rules: 1`, `kind: "two_device"`
   - `input`: exact `merge.plan` input shape, where every revision also includes plain-field `content` (alongside its verified `digest` and `size`) so Desktop/Android build real KDBX entries while Rust reads `(time, digest, size)` directly.
   - `expected`: exact `merge.plan` `output` object.
-- **`cases/merge/31_*.json`, `32_*.json`** (`"kind": "three_device"`): Each file carries:
+- **`kind: "three_device"`** (`cases/merge/31_*.json`, `32_*.json`): Each file carries:
   - `id`, `description`, `rules: 1`, `kind: "three_device"`
   - `devices`: three named database snapshots (`"a"`, `"b"`, `"c"`), each with `limits`, `entries`, and `deleted` (with plain-field `content` + verified `digest`/`size`).
   - `orders`: list of pairwise sync schedules (`name`, `steps` as `[side1, side2]` pairs, and `expected_final` converged state that all three devices must reach and settle on).
+- **`kind: "bad_input"`** (`cases/merge/35_*.json`): Each file carries:
+  - `id`, `description`, `rules: 1`, `kind: "bad_input"`
+  - `expected_status`: `"BAD_INPUT"`
+  - `request`: exact JSON request object (no `content` fields) that `merge.plan` must reject with `KPWM_STATUS_BAD_INPUT`.
 
 ### Plain-Field `content` Schema in Shared Cases
 All fields in a revision's `content` object are optional and default to empty/standard KDBX values when omitted:
