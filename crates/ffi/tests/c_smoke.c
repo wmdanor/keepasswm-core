@@ -21,6 +21,13 @@ int main(void) {
     uint8_t *out_ptr = NULL;
     size_t out_len = 0;
 
+    /* 0. Header ABI constants */
+    if (KPWM_STATUS_OK != 0 || KPWM_STATUS_BAD_INPUT != 1 || KPWM_STATUS_UNKNOWN_OP != 2 ||
+        KPWM_STATUS_INTERNAL_ERROR != 3 || KPWM_MAX_INPUT_BYTES != (size_t)16777216) {
+        fprintf(stderr, "header ABI constants mismatch\n");
+        return 1;
+    }
+
     /* 1. kpwm_core_version */
     kpwm_status_t status = kpwm_core_version(&out_ptr, &out_len);
     if (status != KPWM_STATUS_OK || out_ptr == NULL || out_len == 0) {
@@ -65,7 +72,26 @@ int main(void) {
         return 1;
     }
 
-    /* 4. kpwm_core_call rejects unknown op cleanly */
+    /* 4. kpwm_core_call rejects oversized length before reading memory */
+    out_ptr = NULL;
+    out_len = 456;
+    status = kpwm_core_call((const uint8_t *)req, KPWM_MAX_INPUT_BYTES + 1, &out_ptr, &out_len);
+    if (status != KPWM_STATUS_BAD_INPUT || out_ptr != NULL || out_len != 0) {
+        fprintf(stderr, "kpwm_core_call oversized input check failed: status=%d\n", status);
+        return 1;
+    }
+
+    /* 5. kpwm_core_call rejects positional JSON arrays */
+    const char *array_req = "[\"core.ping\",1,{\"message\":\"hi\"}]";
+    out_ptr = NULL;
+    out_len = 789;
+    status = kpwm_core_call((const uint8_t *)array_req, strlen(array_req), &out_ptr, &out_len);
+    if (status != KPWM_STATUS_BAD_INPUT || out_ptr != NULL || out_len != 0) {
+        fprintf(stderr, "kpwm_core_call JSON array check failed: status=%d\n", status);
+        return 1;
+    }
+
+    /* 6. kpwm_core_call rejects unknown op cleanly */
     const char *unknown_req = "{\"op\":\"does.not.exist\",\"rules\":1,\"input\":{}}";
     status = kpwm_core_call((const uint8_t *)unknown_req, strlen(unknown_req), &out_ptr, &out_len);
     if (status != KPWM_STATUS_UNKNOWN_OP || out_ptr != NULL || out_len != 0) {
@@ -73,12 +99,12 @@ int main(void) {
         return 1;
     }
 
-    /* 5. kpwm_core_free(NULL, 0) is a safe no-op */
+    /* 7. kpwm_core_free(NULL, 0) is a safe no-op */
     if (kpwm_core_free(NULL, 0) != KPWM_STATUS_OK) {
         fprintf(stderr, "kpwm_core_free(NULL, 0) failed\n");
         return 1;
     }
 
-    printf("C99 FFI smoke test passed.\n");
+    printf("C/C++ FFI smoke test passed.\n");
     return 0;
 }
