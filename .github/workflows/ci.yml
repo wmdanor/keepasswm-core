@@ -1,0 +1,186 @@
+name: "CI"
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  schedule:
+    # Weekly full-workspace mutation test sweep (Sunday 04:00 UTC).
+    - cron: "0 4 * * 0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt-and-clippy:
+    name: Format, Clippy & Audit Gate Self-Test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        run: rustup show
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run strict Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Run security audit gate parser self-test
+        run: python3 scripts/dev/check-pr-security-audit.py --self-test
+
+  test:
+    name: Tests, Release Build & C99 FFI Smoke Test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        run: rustup show
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Run workspace unit tests
+        run: cargo test --workspace --locked
+
+      - name: Build release staticlib and cdylib
+        run: cargo build --release --locked
+
+      - name: Compile and run C99 staticlib smoke test
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -pedantic \
+            -Icrates/ffi/include \
+            crates/ffi/tests/c_smoke.c \
+            target/release/libkeepasswm_core.a \
+            -lpthread -ldl -lm \
+            -o target/release/c_smoke
+          ./target/release/c_smoke
+
+  deny:
+    name: Cargo Deny (Advisories, Licenses, Bans, Sources)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CARGO_DENY_VERSION: "0.22.3"
+      CARGO_DENY_SHA256: "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        run: rustup show
+
+      - name: Download and verify pinned cargo-deny
+        run: |
+          tmpdir="$(mktemp -d)"
+          tarball="${tmpdir}/cargo-deny.tar.gz"
+          curl -sSfL \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
+            -o "${tarball}"
+          echo "${CARGO_DENY_SHA256}  ${tarball}" | sha256sum -c -
+          tar -xzf "${tarball}" -C "${tmpdir}"
+          install -m 0755 "${tmpdir}/cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl/cargo-deny" "${HOME}/.cargo/bin/cargo-deny"
+          rm -rf "${tmpdir}"
+          cargo deny --version
+
+      - name: Run cargo-deny checks
+        run: cargo deny --locked check
+
+  mutants:
+    name: Mutation Testing (cargo-mutants)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_MUTANTS_VERSION: "27.1.0"
+      CARGO_MUTANTS_SHA256: "dfe6dc37d0342c891d2829b5a695aa57c2d0edecef7e7d0399a30cc6e206411e"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        run: rustup show
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Download and verify pinned cargo-mutants
+        run: |
+          tmpdir="$(mktemp -d)"
+          tarball="${tmpdir}/cargo-mutants.tar.gz"
+          curl -sSfL \
+            "https://github.com/sourcefrog/cargo-mutants/releases/download/v${CARGO_MUTANTS_VERSION}/cargo-mutants-x86_64-unknown-linux-gnu.tar.gz" \
+            -o "${tarball}"
+          echo "${CARGO_MUTANTS_SHA256}  ${tarball}" | sha256sum -c -
+          tar -xzf "${tarball}" -C "${tmpdir}"
+          bin_path="$(find "${tmpdir}" -name cargo-mutants -type f -print -quit)"
+          install -m 0755 "${bin_path}" "${HOME}/.cargo/bin/cargo-mutants"
+          rm -rf "${tmpdir}"
+          cargo mutants --version
+
+      - name: Run cargo-mutants
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
+            git diff "origin/${BASE_REF}...HEAD" -- crates/ > /tmp/pr-crates.diff
+            if [ ! -s /tmp/pr-crates.diff ]; then
+              echo "No Rust crate changes in this PR; skipping diff mutation test."
+              exit 0
+            fi
+            cargo mutants --in-diff /tmp/pr-crates.diff --cargo-arg=--locked --no-shuffle
+          else
+            cargo mutants --cargo-arg=--locked --no-shuffle
+          fi
+
+  miri:
+    name: Miri Memory & UB Check (FFI Crate)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      MIRI_TOOLCHAIN: "nightly-2026-12-26"
+      RUSTUP_TOOLCHAIN: "nightly-2026-12-26"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install pinned nightly toolchain with Miri
+        run: rustup toolchain install "${MIRI_TOOLCHAIN}" --profile minimal --component miri --component rust-src
+
+      - name: Cache Cargo dependencies and Miri sysroot artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: miri-nightly-2026-12-26
+
+      - name: Run Miri on keepasswm-core-ffi
+        run: cargo "+${MIRI_TOOLCHAIN}" miri test -p keepasswm-core-ffi --locked

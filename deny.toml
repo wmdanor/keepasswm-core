@@ -1,0 +1,29 @@
+# Configuration for cargo-deny (tested with cargo-deny 0.22.3)
+
+[graph]
+all-features = false
+no-default-features = false
+
+[advisories]
+ignore = []
+
+[licenses]
+# Minimal GPL-3.0-compatible license allowlist for workspace and serde/serde_json transitive deps.
+allow = [
+    "Apache-2.0",
+    "GPL-3.0-only",
+    "MIT",
+    "Unicode-3.0",
+]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
