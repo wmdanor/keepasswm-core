@@ -1,0 +1,121 @@
+{
+  "id": "14_history_limit_two_keeps_two_newest",
+  "description": "Rule 6: history_max_items=2 retains the 2 newest distinct candidates out of 4 and evicts the 2 oldest.",
+  "rules": 1,
+  "kind": "two_device",
+  "input": {
+    "limits_local": {
+      "history_max_items": 2,
+      "history_max_size": 6291456
+    },
+    "limits_remote": {
+      "history_max_items": 2,
+      "history_max_size": 6291456
+    },
+    "entries": [
+      {
+        "id": "00112233445566778899aabbccddeeff",
+        "local": {
+          "current": {
+            "time": 1766700200,
+            "digest": "9126b74a80069c5e112e657a6aedc601b8fc9fd3760d5205c87d6db2b88f7755",
+            "size": 50,
+            "content": {
+              "title": "Account",
+              "password": "pw-candidate-2"
+            }
+          },
+          "history": [
+            {
+              "time": 1766700010,
+              "digest": "006770bdb180bfda5e9a2a16c628f82a60d3603e30c0e128cc184ae4e600e735",
+              "size": 53,
+              "content": {
+                "title": "Account",
+                "password": "pw-oldest-evicted"
+              }
+            },
+            {
+              "time": 1766700080,
+              "digest": "543b684ac1e5b704dc727cde46bc2301963f6774fc5a7792d478cf9ec86ef480",
+              "size": 50,
+              "content": {
+                "title": "Account",
+                "password": "pw-candidate-4"
+              }
+            }
+          ]
+        },
+        "remote": {
+          "current": {
+            "time": 1766700120,
+            "digest": "715f4f3dab708d594301862f7855202f013bced15ae548d9fcb9e8e71ea17a76",
+            "size": 50,
+            "content": {
+              "title": "Account",
+              "password": "pw-candidate-1"
+            }
+          },
+          "history": [
+            {
+              "time": 1766700040,
+              "digest": "4b5411718e4de3146c67d43630f957af1d2b283bd37455fde319e0d9920a977a",
+              "size": 50,
+              "content": {
+                "title": "Account",
+                "password": "pw-candidate-3"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "deleted_local": [],
+    "deleted_remote": []
+  },
+  "expected": {
+    "effective_limits": {
+      "history_max_items": 2,
+      "history_max_size": 6291456
+    },
+    "entries": [
+      {
+        "id": "00112233445566778899aabbccddeeff",
+        "current": {
+          "source": {
+            "side": "local",
+            "kind": "current"
+          },
+          "time": 1766700200,
+          "digest": "9126b74a80069c5e112e657a6aedc601b8fc9fd3760d5205c87d6db2b88f7755",
+          "size": 50
+        },
+        "history": [
+          {
+            "source": {
+              "side": "local",
+              "kind": "history",
+              "index": 1
+            },
+            "time": 1766700080,
+            "digest": "543b684ac1e5b704dc727cde46bc2301963f6774fc5a7792d478cf9ec86ef480",
+            "size": 50
+          },
+          {
+            "source": {
+              "side": "remote",
+              "kind": "current"
+            },
+            "time": 1766700120,
+            "digest": "715f4f3dab708d594301862f7855202f013bced15ae548d9fcb9e8e71ea17a76",
+            "size": 50
+          }
+        ]
+      }
+    ],
+    "deleted": [],
+    "local_changed": true,
+    "remote_changed": true,
+    "losing_edits_trimmed": 0
+  }
+}

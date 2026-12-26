@@ -1,0 +1,212 @@
+{
+  "rules": 1,
+  "kind": "fingerprints",
+  "digest_spec": "kpwm-entry-digest-v1",
+  "size_spec": "kpwm-entry-size-v1",
+  "vectors": [
+    {
+      "id": "golden_v1",
+      "description": "Cross-platform golden vector shared with KeePassWM Desktop and Android",
+      "entry_id": "00112233445566778899aabbccddeeff",
+      "content": {
+        "title": "Alpha",
+        "username": "alice@example.test",
+        "password": "pw\r\nline2",
+        "url": "https://example.test",
+        "notes": "",
+        "custom_strings": {
+          "zKey": "val1"
+        },
+        "protected_strings": [
+          "Password"
+        ],
+        "binaries": {
+          "note.txt": "aGVsbG8="
+        },
+        "tags": [
+          "work",
+          "sync"
+        ],
+        "override_url": "",
+        "expires": false,
+        "expiry_time": 1893456000,
+        "icon_id": 0,
+        "custom_icon_uuid": "00000000000000000000000000000000",
+        "foreground_color": "#AABBCC",
+        "background_color": "",
+        "auto_type": {
+          "enabled": true,
+          "obfuscation": 0,
+          "default_sequence": "",
+          "associations": [
+            {
+              "window": "Login*",
+              "sequence": "{USERNAME}{TAB}{PASSWORD}{ENTER}"
+            }
+          ]
+        },
+        "custom_data": {
+          "_LAST_MODIFIED": "2026-12-26T00:00:00Z",
+          "KPXC_RANDOM_SLUG": "abc",
+          "kp2a_order": "a,b"
+        },
+        "exclude_from_reports": false
+      },
+      "expected_digest": "bd688e9cec8de21e2e7ff2466ee3ce920afe50dd936202ff815c45f3ee024246",
+      "expected_size": 160
+    },
+    {
+      "id": "golden_v1_volatile_and_ignored_mutations",
+      "description": "Mutating CRLF/LF, protected flags, exclude_from_reports, tag whitespace/order, color hex case, inactive expiry_time, missing empty standard fields, and volatile CustomData must preserve the exact golden digest and size",
+      "entry_id": "00112233445566778899aabbccddeeff",
+      "content": {
+        "title": "Alpha",
+        "username": "alice@example.test",
+        "password": "pw\nline2",
+        "url": "https://example.test",
+        "custom_strings": {
+          "zKey": "val1"
+        },
+        "protected_strings": [
+          "zKey"
+        ],
+        "binaries": {
+          "note.txt": "aGVsbG8="
+        },
+        "tags": [
+          "  work ",
+          "",
+          "   ",
+          "sync",
+          "work\t"
+        ],
+        "override_url": "",
+        "expires": false,
+        "expiry_time": 2222668799,
+        "icon_id": 0,
+        "custom_icon_uuid": "00000000000000000000000000000000",
+        "foreground_color": " #aabbcc ",
+        "background_color": "not-a-color",
+        "auto_type": {
+          "enabled": true,
+          "obfuscation": 0,
+          "default_sequence": "",
+          "associations": [
+            {
+              "window": "Login*",
+              "sequence": "{USERNAME}{TAB}{PASSWORD}{ENTER}"
+            }
+          ]
+        },
+        "custom_data": {
+          "_LAST_MODIFIED": "2099-05-05T12:34:56Z",
+          "kp2a_order": "a,b"
+        },
+        "exclude_from_reports": true
+      },
+      "expected_digest": "bd688e9cec8de21e2e7ff2466ee3ce920afe50dd936202ff815c45f3ee024246",
+      "expected_size": 160
+    },
+    {
+      "id": "empty_default_entry",
+      "description": "Entry with all optional fields omitted verifies default standard strings (base size 29 bytes)",
+      "entry_id": "00112233445566778899aabbccddeeff",
+      "content": {},
+      "expected_digest": "80ea847c3f200efd7987932a416819a4bfa7fc2fc9a71d18cb41009591c2cd9c",
+      "expected_size": 29
+    },
+    {
+      "id": "custom_icon_overrides_icon_id_zero",
+      "description": "Non-zero custom_icon_uuid normalizes effective icon_id to 0 (baseline icon_id=0)",
+      "entry_id": "00112233445566778899aabbccddeeff",
+      "content": {
+        "title": "CustomIcon",
+        "icon_id": 0,
+        "custom_icon_uuid": "11223344556677889900aabbccddeeff"
+      },
+      "expected_digest": "51f6bdfca185f1c970949d81f2f6784cf073c831c370f7f011780b40d14f635b",
+      "expected_size": 39
+    },
+    {
+      "id": "custom_icon_overrides_icon_id_nonzero",
+      "description": "Non-zero custom_icon_uuid normalizes effective icon_id to 0 (icon_id=42 produces identical digest and size)",
+      "entry_id": "00112233445566778899aabbccddeeff",
+      "content": {
+        "title": "CustomIcon",
+        "icon_id": 42,
+        "custom_icon_uuid": "11223344556677889900aabbccddeeff"
+      },
+      "expected_digest": "51f6bdfca185f1c970949d81f2f6784cf073c831c370f7f011780b40d14f635b",
+      "expected_size": 39
+    },
+    {
+      "id": "utf8_non_ascii_key_ordering",
+      "description": "Custom string keys U+FF01 (EF BC 81) and U+1F600 (F0 9F 98 80) sort by raw UTF-8 bytes rather than UTF-16 code units",
+      "entry_id": "00112233445566778899aabbccddeeff",
+      "content": {
+        "custom_strings": {
+          "😀": "emoji",
+          "！": "fullwidth"
+        }
+      },
+      "expected_digest": "f0a93113db0057a5811c5fbcb4cdcf92db920bd429475f7c0af08fbc431e0332",
+      "expected_size": 50
+    },
+    {
+      "id": "expiry_enabled_binaries_and_multiset_autotype",
+      "description": "Exercises expires=true, multiple binaries, duplicate Auto-Type associations (multiset), colors, override_url, and non-volatile custom_data",
+      "entry_id": "11111111222222223333333344444444",
+      "content": {
+        "title": "Vault Entry",
+        "username": "bob",
+        "password": "example\rline2",
+        "url": "https://vault.example",
+        "notes": "line1\r\nline2",
+        "custom_strings": {
+          "CustomField": "example-val"
+        },
+        "binaries": {
+          "b.bin": "AAH/",
+          "a.txt": "ZGF0YQ=="
+        },
+        "tags": [
+          "beta",
+          "alpha"
+        ],
+        "override_url": "cmd://open",
+        "expires": true,
+        "expiry_time": 1893456000,
+        "icon_id": 7,
+        "custom_icon_uuid": "00000000000000000000000000000000",
+        "foreground_color": "#112233",
+        "background_color": "#DDEEFF",
+        "auto_type": {
+          "enabled": false,
+          "obfuscation": 1,
+          "default_sequence": "{PASSWORD}{ENTER}",
+          "associations": [
+            {
+              "window": "WinB",
+              "sequence": "{TAB}"
+            },
+            {
+              "window": "WinA",
+              "sequence": "{ENTER}"
+            },
+            {
+              "window": "WinA",
+              "sequence": "{ENTER}"
+            }
+          ]
+        },
+        "custom_data": {
+          "_LAST_MODIFIED": "2026-12-26T12:00:00Z",
+          "KPXC_RANDOM_SLUG": "ignored",
+          "custom_k": "custom_v"
+        }
+      },
+      "expected_digest": "00daad02d7b9de4f28d8639a852a941531f2014f367428afd64d94fe9b7cb3f3",
+      "expected_size": 210
+    }
+  ]
+}

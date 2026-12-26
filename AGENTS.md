@@ -8,10 +8,12 @@ This is **KeePassWM Core** ([`wmdanor/keepasswm-core`](https://github.com/wmdano
 
 ```text
 keepasswm-core/
+  rules/merge.md          Versioned merge rules specification (v1)
+  cases/merge/            Shared JSON merge cases and cross-platform fingerprint vectors
   crates/ffi/             The ONLY crate with unsafe code, and the ONLY crate apps link
     include/keepasswm_core.h   Manual C99/C++ header for the 3 fixed C ABI functions
   docs/                   Shared workflow documentation
-  scripts/dev/            CI and audit gate tooling
+  scripts/dev/            CI, case validation, and audit gate tooling
 ```
 
 When new modules are added (only after maintainer approval):
@@ -80,6 +82,7 @@ Choose in this order:
 | Mutation testing (full workspace) | `cargo mutants --cargo-arg=--locked --no-shuffle` |
 | Miri UB & memory check (`ffi` crate) | `cargo +nightly-2026-12-26 miri test -p keepasswm-core-ffi --locked` |
 | Offline PR audit-gate self-test | `python3 scripts/dev/check-pr-security-audit.py --self-test` |
+| Validate shared merge cases | `python3 scripts/dev/validate-cases.py` |
 
 ---
 
@@ -103,5 +106,5 @@ Every PR into `main` follows [`docs/CROSS_AGENT_WORKFLOW.md`](docs/CROSS_AGENT_W
 - [ ] Nothing hand-written duplicates a built-in or already-used library (see [Use Built-In and Proven Code First](#use-built-in-and-proven-code-first)); any exception or new dependency is justified in the PR description.
 - [ ] Changes are on a PR branch targeting `main` (never direct push) and stay inside a single module/scope.
 - [ ] `Cargo.lock` is committed and up to date with `Cargo.toml`.
-- [ ] `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, `cargo build --release --locked`, C99 staticlib smoke test, `cargo deny --locked check`, `cargo mutants`, Miri on `keepasswm-core-ffi`, and `python3 scripts/dev/check-pr-security-audit.py --self-test` all pass.
+- [ ] `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, `cargo build --release --locked`, C99 & C++17 staticlib smoke tests, `cargo deny --locked check`, `cargo mutants`, Miri on `keepasswm-core-ffi`, `python3 scripts/dev/check-pr-security-audit.py --self-test`, and `python3 scripts/dev/validate-cases.py` all pass.
 - [ ] All GitHub CI checks, independent peer code review (all comments addressed or replied to), and required PR Security Audit(s) (`PASS` on current `HEAD`, `security-audit/transparent-review`) are green, with the PR handed to the maintainer (`action-required:human`) for final sign-off and merge.

@@ -1,0 +1,261 @@
+{
+  "id": "31_three_devices_full_history_and_size_limit",
+  "description": "Open Point #6: three devices syncing in three different pairwise orders with history_max_items=3 and history_max_size=170 (including an oversized 194-byte history item); all three orders converge to the exact same state D1 == D2 == D3 and settle.",
+  "rules": 1,
+  "kind": "three_device",
+  "devices": {
+    "a": {
+      "limits": {
+        "history_max_items": 3,
+        "history_max_size": 170
+      },
+      "entries": [
+        {
+          "id": "00112233445566778899aabbccddeeff",
+          "current": {
+            "time": 1766700100,
+            "digest": "ad3f7a9a855fd2993e5896c4faf88fee2bed03a85e2078eaa726e31a562ed50f",
+            "size": 54,
+            "content": {
+              "title": "Sync3",
+              "password": "aaaaaaaaaaaaaaaaaaaa"
+            }
+          },
+          "history": [
+            {
+              "time": 1766700050,
+              "digest": "8c54abf22169106b246c580774ba1b78aa77be44d8e12eb80a4c7f651aa92094",
+              "size": 54,
+              "content": {
+                "title": "Sync3",
+                "password": "hhhhhhhhhhhhhhhhhhhh"
+              }
+            }
+          ]
+        }
+      ],
+      "deleted": []
+    },
+    "b": {
+      "limits": {
+        "history_max_items": 3,
+        "history_max_size": 170
+      },
+      "entries": [
+        {
+          "id": "00112233445566778899aabbccddeeff",
+          "current": {
+            "time": 1766700200,
+            "digest": "72f2807409bbcc0a9e48c0e1ee4b5260f7e7ba67a07663c8da0d96309a161ade",
+            "size": 54,
+            "content": {
+              "title": "Sync3",
+              "password": "bbbbbbbbbbbbbbbbbbbb"
+            }
+          },
+          "history": [
+            {
+              "time": 1766700150,
+              "digest": "7fa07d98d3495e1b8454dced51a283060a2329b583d344d39d27b09e9ddff6b1",
+              "size": 194,
+              "content": {
+                "title": "Sync3",
+                "password": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+              }
+            }
+          ]
+        }
+      ],
+      "deleted": []
+    },
+    "c": {
+      "limits": {
+        "history_max_items": 3,
+        "history_max_size": 170
+      },
+      "entries": [
+        {
+          "id": "00112233445566778899aabbccddeeff",
+          "current": {
+            "time": 1766700300,
+            "digest": "6f07f9108dde4c0e3a587e30b1caddedb28acf2fd0fb73dc7c95f0444b1114a3",
+            "size": 54,
+            "content": {
+              "title": "Sync3",
+              "password": "cccccccccccccccccccc"
+            }
+          },
+          "history": []
+        }
+      ],
+      "deleted": []
+    }
+  },
+  "orders": [
+    {
+      "name": "ab_ac_bc_ab",
+      "steps": [
+        [
+          "a",
+          "b"
+        ],
+        [
+          "a",
+          "c"
+        ],
+        [
+          "b",
+          "c"
+        ],
+        [
+          "a",
+          "b"
+        ]
+      ],
+      "expected_final": {
+        "effective_limits": {
+          "history_max_items": 3,
+          "history_max_size": 170
+        },
+        "entries": [
+          {
+            "id": "00112233445566778899aabbccddeeff",
+            "current": {
+              "time": 1766700300,
+              "digest": "6f07f9108dde4c0e3a587e30b1caddedb28acf2fd0fb73dc7c95f0444b1114a3",
+              "size": 54
+            },
+            "history": [
+              {
+                "time": 1766700050,
+                "digest": "8c54abf22169106b246c580774ba1b78aa77be44d8e12eb80a4c7f651aa92094",
+                "size": 54
+              },
+              {
+                "time": 1766700100,
+                "digest": "ad3f7a9a855fd2993e5896c4faf88fee2bed03a85e2078eaa726e31a562ed50f",
+                "size": 54
+              },
+              {
+                "time": 1766700200,
+                "digest": "72f2807409bbcc0a9e48c0e1ee4b5260f7e7ba67a07663c8da0d96309a161ade",
+                "size": 54
+              }
+            ]
+          }
+        ],
+        "deleted": []
+      }
+    },
+    {
+      "name": "bc_ab_ac_bc",
+      "steps": [
+        [
+          "b",
+          "c"
+        ],
+        [
+          "a",
+          "b"
+        ],
+        [
+          "a",
+          "c"
+        ],
+        [
+          "b",
+          "c"
+        ]
+      ],
+      "expected_final": {
+        "effective_limits": {
+          "history_max_items": 3,
+          "history_max_size": 170
+        },
+        "entries": [
+          {
+            "id": "00112233445566778899aabbccddeeff",
+            "current": {
+              "time": 1766700300,
+              "digest": "6f07f9108dde4c0e3a587e30b1caddedb28acf2fd0fb73dc7c95f0444b1114a3",
+              "size": 54
+            },
+            "history": [
+              {
+                "time": 1766700050,
+                "digest": "8c54abf22169106b246c580774ba1b78aa77be44d8e12eb80a4c7f651aa92094",
+                "size": 54
+              },
+              {
+                "time": 1766700100,
+                "digest": "ad3f7a9a855fd2993e5896c4faf88fee2bed03a85e2078eaa726e31a562ed50f",
+                "size": 54
+              },
+              {
+                "time": 1766700200,
+                "digest": "72f2807409bbcc0a9e48c0e1ee4b5260f7e7ba67a07663c8da0d96309a161ade",
+                "size": 54
+              }
+            ]
+          }
+        ],
+        "deleted": []
+      }
+    },
+    {
+      "name": "ac_bc_ab_ac",
+      "steps": [
+        [
+          "a",
+          "c"
+        ],
+        [
+          "b",
+          "c"
+        ],
+        [
+          "a",
+          "b"
+        ],
+        [
+          "a",
+          "c"
+        ]
+      ],
+      "expected_final": {
+        "effective_limits": {
+          "history_max_items": 3,
+          "history_max_size": 170
+        },
+        "entries": [
+          {
+            "id": "00112233445566778899aabbccddeeff",
+            "current": {
+              "time": 1766700300,
+              "digest": "6f07f9108dde4c0e3a587e30b1caddedb28acf2fd0fb73dc7c95f0444b1114a3",
+              "size": 54
+            },
+            "history": [
+              {
+                "time": 1766700050,
+                "digest": "8c54abf22169106b246c580774ba1b78aa77be44d8e12eb80a4c7f651aa92094",
+                "size": 54
+              },
+              {
+                "time": 1766700100,
+                "digest": "ad3f7a9a855fd2993e5896c4faf88fee2bed03a85e2078eaa726e31a562ed50f",
+                "size": 54
+              },
+              {
+                "time": 1766700200,
+                "digest": "72f2807409bbcc0a9e48c0e1ee4b5260f7e7ba67a07663c8da0d96309a161ade",
+                "size": 54
+              }
+            ]
+          }
+        ],
+        "deleted": []
+      }
+    }
+  ]
+}

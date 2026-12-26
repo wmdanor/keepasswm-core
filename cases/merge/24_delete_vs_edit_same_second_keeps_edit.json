@@ -1,0 +1,66 @@
+{
+  "id": "24_delete_vs_edit_same_second_keeps_edit",
+  "description": "Open Point #7: edit_time == deletion_time (both t+200) keeps the entry alive and drops the superseded tombstone so an edit is never lost on a tie.",
+  "rules": 1,
+  "kind": "two_device",
+  "input": {
+    "limits_local": {
+      "history_max_items": 10,
+      "history_max_size": 6291456
+    },
+    "limits_remote": {
+      "history_max_items": 10,
+      "history_max_size": 6291456
+    },
+    "entries": [
+      {
+        "id": "00112233445566778899aabbccddeeff",
+        "local": {
+          "current": {
+            "time": 1766700200,
+            "digest": "715f4f3dab708d594301862f7855202f013bced15ae548d9fcb9e8e71ea17a76",
+            "size": 50,
+            "content": {
+              "title": "Account",
+              "password": "pw-candidate-1"
+            }
+          },
+          "history": []
+        },
+        "remote": null
+      }
+    ],
+    "deleted_local": [],
+    "deleted_remote": [
+      {
+        "id": "00112233445566778899aabbccddeeff",
+        "time": 1766700200
+      }
+    ]
+  },
+  "expected": {
+    "effective_limits": {
+      "history_max_items": 10,
+      "history_max_size": 6291456
+    },
+    "entries": [
+      {
+        "id": "00112233445566778899aabbccddeeff",
+        "current": {
+          "source": {
+            "side": "local",
+            "kind": "current"
+          },
+          "time": 1766700200,
+          "digest": "715f4f3dab708d594301862f7855202f013bced15ae548d9fcb9e8e71ea17a76",
+          "size": 50
+        },
+        "history": []
+      }
+    ],
+    "deleted": [],
+    "local_changed": false,
+    "remote_changed": true,
+    "losing_edits_trimmed": 0
+  }
+}

@@ -1,0 +1,311 @@
+{
+  "id": "15_history_limit_unlimited",
+  "description": "Rule 6: history_max_items=-1 and history_max_size=-1 preserve all distinct history revisions without pruning.",
+  "rules": 1,
+  "kind": "two_device",
+  "input": {
+    "limits_local": {
+      "history_max_items": -1,
+      "history_max_size": -1
+    },
+    "limits_remote": {
+      "history_max_items": -1,
+      "history_max_size": -1
+    },
+    "entries": [
+      {
+        "id": "00112233445566778899aabbccddeeff",
+        "local": {
+          "current": {
+            "time": 1766700200,
+            "digest": "9126b74a80069c5e112e657a6aedc601b8fc9fd3760d5205c87d6db2b88f7755",
+            "size": 50,
+            "content": {
+              "title": "Account",
+              "password": "pw-candidate-2"
+            }
+          },
+          "history": [
+            {
+              "time": 1766700001,
+              "digest": "43d6d9ba3abd23870153293aea3a0bdeb0edc715348957c11db8816a524e4e14",
+              "size": 38,
+              "content": {
+                "title": "Account",
+                "password": "p1"
+              }
+            },
+            {
+              "time": 1766700002,
+              "digest": "b78dd233e81b0f4daf7d628c78d4859bb0321eeab53a871ec42dd765bd8b9d5a",
+              "size": 38,
+              "content": {
+                "title": "Account",
+                "password": "p2"
+              }
+            },
+            {
+              "time": 1766700003,
+              "digest": "6e66d158d3874612db0c36eec32c123ed168849107c9a8d0d23a1cf12a085552",
+              "size": 38,
+              "content": {
+                "title": "Account",
+                "password": "p3"
+              }
+            },
+            {
+              "time": 1766700004,
+              "digest": "031e5d2997682a751eaeb1569cecd7c17ba958ae7ec2112aea6f3f6eb0cc966a",
+              "size": 38,
+              "content": {
+                "title": "Account",
+                "password": "p4"
+              }
+            },
+            {
+              "time": 1766700005,
+              "digest": "b224de30b1690b536f5042541b746b6394151daf7f88508cac92ffcf9c061f0b",
+              "size": 38,
+              "content": {
+                "title": "Account",
+                "password": "p5"
+              }
+            },
+            {
+              "time": 1766700006,
+              "digest": "b8030375b8de15ccdf7494d9123be586946464f71c119d93f8e4fa18eac2e2d8",
+              "size": 38,
+              "content": {
+                "title": "Account",
+                "password": "p6"
+              }
+            },
+            {
+              "time": 1766700007,
+              "digest": "5d35f5facb041daf345a6ea81059394376ba0a8069ea54bff4f6800e499ac9da",
+              "size": 38,
+              "content": {
+                "title": "Account",
+                "password": "p7"
+              }
+            },
+            {
+              "time": 1766700008,
+              "digest": "512cbfcd3b7afc84e2736f932b4ca39dc1000a93a6bbccb5a310f1173641880b",
+              "size": 38,
+              "content": {
+                "title": "Account",
+                "password": "p8"
+              }
+            },
+            {
+              "time": 1766700009,
+              "digest": "94d5150dfdded20144a3316ae1364d875c3af3dcb13809a2dae20e7a97fbe218",
+              "size": 38,
+              "content": {
+                "title": "Account",
+                "password": "p9"
+              }
+            },
+            {
+              "time": 1766700010,
+              "digest": "8bf8b9c79a0a6bd57a8e7f91bf28d506ee3592155f4b92cf74e44b178628c14f",
+              "size": 39,
+              "content": {
+                "title": "Account",
+                "password": "p10"
+              }
+            },
+            {
+              "time": 1766700011,
+              "digest": "a1f4f9d0b0975e767b6e06df7937bbadf7e624aa59cdfcc7f811dc0b75eb5abd",
+              "size": 39,
+              "content": {
+                "title": "Account",
+                "password": "p11"
+              }
+            },
+            {
+              "time": 1766700012,
+              "digest": "50cbf778de56428a6b6d3584b199634d1a2362988c5690955ba8c353ab1cd5fb",
+              "size": 39,
+              "content": {
+                "title": "Account",
+                "password": "p12"
+              }
+            }
+          ]
+        },
+        "remote": {
+          "current": {
+            "time": 1766700150,
+            "digest": "715f4f3dab708d594301862f7855202f013bced15ae548d9fcb9e8e71ea17a76",
+            "size": 50,
+            "content": {
+              "title": "Account",
+              "password": "pw-candidate-1"
+            }
+          },
+          "history": []
+        }
+      }
+    ],
+    "deleted_local": [],
+    "deleted_remote": []
+  },
+  "expected": {
+    "effective_limits": {
+      "history_max_items": -1,
+      "history_max_size": -1
+    },
+    "entries": [
+      {
+        "id": "00112233445566778899aabbccddeeff",
+        "current": {
+          "source": {
+            "side": "local",
+            "kind": "current"
+          },
+          "time": 1766700200,
+          "digest": "9126b74a80069c5e112e657a6aedc601b8fc9fd3760d5205c87d6db2b88f7755",
+          "size": 50
+        },
+        "history": [
+          {
+            "source": {
+              "side": "local",
+              "kind": "history",
+              "index": 0
+            },
+            "time": 1766700001,
+            "digest": "43d6d9ba3abd23870153293aea3a0bdeb0edc715348957c11db8816a524e4e14",
+            "size": 38
+          },
+          {
+            "source": {
+              "side": "local",
+              "kind": "history",
+              "index": 1
+            },
+            "time": 1766700002,
+            "digest": "b78dd233e81b0f4daf7d628c78d4859bb0321eeab53a871ec42dd765bd8b9d5a",
+            "size": 38
+          },
+          {
+            "source": {
+              "side": "local",
+              "kind": "history",
+              "index": 2
+            },
+            "time": 1766700003,
+            "digest": "6e66d158d3874612db0c36eec32c123ed168849107c9a8d0d23a1cf12a085552",
+            "size": 38
+          },
+          {
+            "source": {
+              "side": "local",
+              "kind": "history",
+              "index": 3
+            },
+            "time": 1766700004,
+            "digest": "031e5d2997682a751eaeb1569cecd7c17ba958ae7ec2112aea6f3f6eb0cc966a",
+            "size": 38
+          },
+          {
+            "source": {
+              "side": "local",
+              "kind": "history",
+              "index": 4
+            },
+            "time": 1766700005,
+            "digest": "b224de30b1690b536f5042541b746b6394151daf7f88508cac92ffcf9c061f0b",
+            "size": 38
+          },
+          {
+            "source": {
+              "side": "local",
+              "kind": "history",
+              "index": 5
+            },
+            "time": 1766700006,
+            "digest": "b8030375b8de15ccdf7494d9123be586946464f71c119d93f8e4fa18eac2e2d8",
+            "size": 38
+          },
+          {
+            "source": {
+              "side": "local",
+              "kind": "history",
+              "index": 6
+            },
+            "time": 1766700007,
+            "digest": "5d35f5facb041daf345a6ea81059394376ba0a8069ea54bff4f6800e499ac9da",
+            "size": 38
+          },
+          {
+            "source": {
+              "side": "local",
+              "kind": "history",
+              "index": 7
+            },
+            "time": 1766700008,
+            "digest": "512cbfcd3b7afc84e2736f932b4ca39dc1000a93a6bbccb5a310f1173641880b",
+            "size": 38
+          },
+          {
+            "source": {
+              "side": "local",
+              "kind": "history",
+              "index": 8
+            },
+            "time": 1766700009,
+            "digest": "94d5150dfdded20144a3316ae1364d875c3af3dcb13809a2dae20e7a97fbe218",
+            "size": 38
+          },
+          {
+            "source": {
+              "side": "local",
+              "kind": "history",
+              "index": 9
+            },
+            "time": 1766700010,
+            "digest": "8bf8b9c79a0a6bd57a8e7f91bf28d506ee3592155f4b92cf74e44b178628c14f",
+            "size": 39
+          },
+          {
+            "source": {
+              "side": "local",
+              "kind": "history",
+              "index": 10
+            },
+            "time": 1766700011,
+            "digest": "a1f4f9d0b0975e767b6e06df7937bbadf7e624aa59cdfcc7f811dc0b75eb5abd",
+            "size": 39
+          },
+          {
+            "source": {
+              "side": "local",
+              "kind": "history",
+              "index": 11
+            },
+            "time": 1766700012,
+            "digest": "50cbf778de56428a6b6d3584b199634d1a2362988c5690955ba8c353ab1cd5fb",
+            "size": 39
+          },
+          {
+            "source": {
+              "side": "remote",
+              "kind": "current"
+            },
+            "time": 1766700150,
+            "digest": "715f4f3dab708d594301862f7855202f013bced15ae548d9fcb9e8e71ea17a76",
+            "size": 50
+          }
+        ]
+      }
+    ],
+    "deleted": [],
+    "local_changed": true,
+    "remote_changed": true,
+    "losing_edits_trimmed": 0
+  }
+}

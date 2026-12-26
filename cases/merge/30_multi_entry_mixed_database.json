@@ -1,0 +1,244 @@
+{
+  "id": "30_multi_entry_mixed_database",
+  "description": "Multi-entry database combining unchanged entry (E1), same-second tie (E2), deletion-wins (E3), edit-resurrects (E4), remote-wins (E5), and delete-vs-delete (E6), with unsorted input IDs verified to emit sorted output.",
+  "rules": 1,
+  "kind": "two_device",
+  "input": {
+    "limits_local": {
+      "history_max_items": 10,
+      "history_max_size": 6291456
+    },
+    "limits_remote": {
+      "history_max_items": 10,
+      "history_max_size": 6291456
+    },
+    "entries": [
+      {
+        "id": "44444444555555556666666677777777",
+        "local": {
+          "current": {
+            "time": 1766700100,
+            "digest": "68a8f86c73cfbb91293c801514fe1c69d9f48b9f750d3f3b253384d166db4f31",
+            "size": 44,
+            "content": {
+              "title": "E5",
+              "password": "example-first"
+            }
+          },
+          "history": []
+        },
+        "remote": {
+          "current": {
+            "time": 1766700200,
+            "digest": "f4e6d468d615abd09fa2d2641f48937c7dbe049209c3966234f17b6fc03a4e8c",
+            "size": 45,
+            "content": {
+              "title": "E5",
+              "password": "example-second"
+            }
+          },
+          "history": []
+        }
+      },
+      {
+        "id": "11111111222222223333333344444444",
+        "local": {
+          "current": {
+            "time": 1766700150,
+            "digest": "a0140db88c679fc17a08810d9f2511b29cf19b5d0aa5cf77dbb8ef025aae562a",
+            "size": 43,
+            "content": {
+              "title": "E2",
+              "password": "example-beta"
+            }
+          },
+          "history": []
+        },
+        "remote": {
+          "current": {
+            "time": 1766700150,
+            "digest": "c03161197b4015db4ac841ff862a895339bf94af3fff6aeb14aedb6881f6af6f",
+            "size": 44,
+            "content": {
+              "title": "E2",
+              "password": "example-alpha"
+            }
+          },
+          "history": []
+        }
+      },
+      {
+        "id": "33333333444444445555555566666666",
+        "local": null,
+        "remote": {
+          "current": {
+            "time": 1766700220,
+            "digest": "fcb189b044e1cb24d017a87853ab802b19235d20bc2764f31ee116c1f6cc0ce6",
+            "size": 47,
+            "content": {
+              "title": "E4",
+              "password": "example-restored"
+            }
+          },
+          "history": []
+        }
+      },
+      {
+        "id": "00112233445566778899aabbccddeeff",
+        "local": {
+          "current": {
+            "time": 1766700050,
+            "digest": "4b5411718e4de3146c67d43630f957af1d2b283bd37455fde319e0d9920a977a",
+            "size": 50,
+            "content": {
+              "title": "Account",
+              "password": "pw-candidate-3"
+            }
+          },
+          "history": []
+        },
+        "remote": {
+          "current": {
+            "time": 1766700050,
+            "digest": "4b5411718e4de3146c67d43630f957af1d2b283bd37455fde319e0d9920a977a",
+            "size": 50,
+            "content": {
+              "title": "Account",
+              "password": "pw-candidate-3"
+            }
+          },
+          "history": []
+        }
+      },
+      {
+        "id": "22222222333333334444444455555555",
+        "local": {
+          "current": {
+            "time": 1766700090,
+            "digest": "8917ebfdec2672fdf6c0293b02fbe332481d0051ae3c3e2a223b9bf79f935581",
+            "size": 43,
+            "content": {
+              "title": "E3",
+              "password": "example-live"
+            }
+          },
+          "history": []
+        },
+        "remote": null
+      }
+    ],
+    "deleted_local": [
+      {
+        "id": "55555555666666667777777788888888",
+        "time": 1766700300
+      },
+      {
+        "id": "33333333444444445555555566666666",
+        "time": 1766700180
+      }
+    ],
+    "deleted_remote": [
+      {
+        "id": "22222222333333334444444455555555",
+        "time": 1766700120
+      },
+      {
+        "id": "55555555666666667777777788888888",
+        "time": 1766700250
+      }
+    ]
+  },
+  "expected": {
+    "effective_limits": {
+      "history_max_items": 10,
+      "history_max_size": 6291456
+    },
+    "entries": [
+      {
+        "id": "00112233445566778899aabbccddeeff",
+        "current": {
+          "source": {
+            "side": "local",
+            "kind": "current"
+          },
+          "time": 1766700050,
+          "digest": "4b5411718e4de3146c67d43630f957af1d2b283bd37455fde319e0d9920a977a",
+          "size": 50
+        },
+        "history": []
+      },
+      {
+        "id": "11111111222222223333333344444444",
+        "current": {
+          "source": {
+            "side": "remote",
+            "kind": "current"
+          },
+          "time": 1766700150,
+          "digest": "c03161197b4015db4ac841ff862a895339bf94af3fff6aeb14aedb6881f6af6f",
+          "size": 44
+        },
+        "history": [
+          {
+            "source": {
+              "side": "local",
+              "kind": "current"
+            },
+            "time": 1766700149,
+            "digest": "a0140db88c679fc17a08810d9f2511b29cf19b5d0aa5cf77dbb8ef025aae562a",
+            "size": 43
+          }
+        ]
+      },
+      {
+        "id": "33333333444444445555555566666666",
+        "current": {
+          "source": {
+            "side": "remote",
+            "kind": "current"
+          },
+          "time": 1766700220,
+          "digest": "fcb189b044e1cb24d017a87853ab802b19235d20bc2764f31ee116c1f6cc0ce6",
+          "size": 47
+        },
+        "history": []
+      },
+      {
+        "id": "44444444555555556666666677777777",
+        "current": {
+          "source": {
+            "side": "remote",
+            "kind": "current"
+          },
+          "time": 1766700200,
+          "digest": "f4e6d468d615abd09fa2d2641f48937c7dbe049209c3966234f17b6fc03a4e8c",
+          "size": 45
+        },
+        "history": [
+          {
+            "source": {
+              "side": "local",
+              "kind": "current"
+            },
+            "time": 1766700100,
+            "digest": "68a8f86c73cfbb91293c801514fe1c69d9f48b9f750d3f3b253384d166db4f31",
+            "size": 44
+          }
+        ]
+      }
+    ],
+    "deleted": [
+      {
+        "id": "22222222333333334444444455555555",
+        "time": 1766700120
+      },
+      {
+        "id": "55555555666666667777777788888888",
+        "time": 1766700300
+      }
+    ],
+    "local_changed": true,
+    "remote_changed": true,
+    "losing_edits_trimmed": 0
+  }
+}

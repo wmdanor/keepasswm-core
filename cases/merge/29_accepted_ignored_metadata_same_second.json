@@ -1,0 +1,78 @@
+{
+  "id": "29_accepted_ignored_metadata_same_second",
+  "description": "Open Point #5: same-second revisions differing only in protected_strings and exclude_from_reports share the exact same kpwm-entry-digest-v1 and kpwm-entry-size-v1 and settle as identical with zero churn.",
+  "rules": 1,
+  "kind": "two_device",
+  "input": {
+    "limits_local": {
+      "history_max_items": 10,
+      "history_max_size": 6291456
+    },
+    "limits_remote": {
+      "history_max_items": 10,
+      "history_max_size": 6291456
+    },
+    "entries": [
+      {
+        "id": "00112233445566778899aabbccddeeff",
+        "local": {
+          "current": {
+            "time": 1766700100,
+            "digest": "5ab484b791aee44f8c419183ce1d31b54ffa8fef9a6017a0637db41c7b148f36",
+            "size": 46,
+            "content": {
+              "title": "Bank",
+              "password": "same-password",
+              "protected_strings": [
+                "Password"
+              ],
+              "exclude_from_reports": false
+            }
+          },
+          "history": []
+        },
+        "remote": {
+          "current": {
+            "time": 1766700100,
+            "digest": "5ab484b791aee44f8c419183ce1d31b54ffa8fef9a6017a0637db41c7b148f36",
+            "size": 46,
+            "content": {
+              "title": "Bank",
+              "password": "same-password",
+              "protected_strings": [],
+              "exclude_from_reports": true
+            }
+          },
+          "history": []
+        }
+      }
+    ],
+    "deleted_local": [],
+    "deleted_remote": []
+  },
+  "expected": {
+    "effective_limits": {
+      "history_max_items": 10,
+      "history_max_size": 6291456
+    },
+    "entries": [
+      {
+        "id": "00112233445566778899aabbccddeeff",
+        "current": {
+          "source": {
+            "side": "local",
+            "kind": "current"
+          },
+          "time": 1766700100,
+          "digest": "5ab484b791aee44f8c419183ce1d31b54ffa8fef9a6017a0637db41c7b148f36",
+          "size": 46
+        },
+        "history": []
+      }
+    ],
+    "deleted": [],
+    "local_changed": false,
+    "remote_changed": false,
+    "losing_edits_trimmed": 0
+  }
+}
