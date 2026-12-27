@@ -1,0 +1,72 @@
+{
+  "id": "16_history_size_limit_zero",
+  "description": "Open Point #3: history_max_size=0 drops every non-zero-byte revision (including losing edit) and sets losing_edits_trimmed=1.",
+  "rules": 1,
+  "kind": "two_device",
+  "input": {
+    "limits_local": {
+      "history_max_items": 10,
+      "history_max_size": 0
+    },
+    "limits_remote": {
+      "history_max_items": 10,
+      "history_max_size": 0
+    },
+    "entries": [
+      {
+        "id": "00112233445566778899aabbccddeeff",
+        "local": {
+          "current": {
+            "time": 1766700200,
+            "digest": "715f4f3dab708d594301862f7855202f013bced15ae548d9fcb9e8e71ea17a76",
+            "size": 50,
+            "content": {
+              "title": "Account",
+              "password": "pw-candidate-1"
+            }
+          },
+          "history": []
+        },
+        "remote": {
+          "current": {
+            "time": 1766700100,
+            "digest": "4b5411718e4de3146c67d43630f957af1d2b283bd37455fde319e0d9920a977a",
+            "size": 50,
+            "content": {
+              "title": "Account",
+              "password": "pw-candidate-3"
+            }
+          },
+          "history": []
+        }
+      }
+    ],
+    "deleted_local": [],
+    "deleted_remote": []
+  },
+  "expected": {
+    "effective_limits": {
+      "history_max_items": 10,
+      "history_max_size": 0
+    },
+    "entries": [
+      {
+        "id": "00112233445566778899aabbccddeeff",
+        "current": {
+          "source": {
+            "side": "local",
+            "kind": "current"
+          },
+          "time": 1766700200,
+          "digest": "715f4f3dab708d594301862f7855202f013bced15ae548d9fcb9e8e71ea17a76",
+          "size": 50
+        },
+        "history": []
+      }
+    ],
+    "deleted": [],
+    "local_changed": false,
+    "remote_changed": true,
+    "losing_edits_trimmed": 1
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "id": "25_delete_vs_delete_later_time_wins",
+  "description": "Rule 7: both sides deleted the same entry at different times (t+100 vs t+250); later deletion timestamp wins symmetrically.",
+  "rules": 1,
+  "kind": "two_device",
+  "input": {
+    "limits_local": {
+      "history_max_items": 10,
+      "history_max_size": 6291456
+    },
+    "limits_remote": {
+      "history_max_items": 10,
+      "history_max_size": 6291456
+    },
+    "entries": [],
+    "deleted_local": [
+      {
+        "id": "00112233445566778899aabbccddeeff",
+        "time": 1766700100
+      }
+    ],
+    "deleted_remote": [
+      {
+        "id": "00112233445566778899aabbccddeeff",
+        "time": 1766700250
+      }
+    ]
+  },
+  "expected": {
+    "effective_limits": {
+      "history_max_items": 10,
+      "history_max_size": 6291456
+    },
+    "entries": [],
+    "deleted": [
+      {
+        "id": "00112233445566778899aabbccddeeff",
+        "time": 1766700250
+      }
+    ],
+    "local_changed": true,
+    "remote_changed": false,
+    "losing_edits_trimmed": 0
+  }
+}

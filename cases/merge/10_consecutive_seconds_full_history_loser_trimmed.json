@@ -1,0 +1,112 @@
+{
+  "id": "10_consecutive_seconds_full_history_loser_trimmed",
+  "description": "Open Point #2 (refined invariant): max_items=2 is completely filled by strictly newer history revisions (t+150, t+160) ahead of losing edit at t+100; losing edit is trimmed and losing_edits_trimmed=1.",
+  "rules": 1,
+  "kind": "two_device",
+  "input": {
+    "limits_local": {
+      "history_max_items": 2,
+      "history_max_size": 6291456
+    },
+    "limits_remote": {
+      "history_max_items": 2,
+      "history_max_size": 6291456
+    },
+    "entries": [
+      {
+        "id": "00112233445566778899aabbccddeeff",
+        "local": {
+          "current": {
+            "time": 1766700100,
+            "digest": "4b5411718e4de3146c67d43630f957af1d2b283bd37455fde319e0d9920a977a",
+            "size": 50,
+            "content": {
+              "title": "Account",
+              "password": "pw-candidate-3"
+            }
+          },
+          "history": []
+        },
+        "remote": {
+          "current": {
+            "time": 1766700200,
+            "digest": "9126b74a80069c5e112e657a6aedc601b8fc9fd3760d5205c87d6db2b88f7755",
+            "size": 50,
+            "content": {
+              "title": "Account",
+              "password": "pw-candidate-2"
+            }
+          },
+          "history": [
+            {
+              "time": 1766700150,
+              "digest": "543b684ac1e5b704dc727cde46bc2301963f6774fc5a7792d478cf9ec86ef480",
+              "size": 50,
+              "content": {
+                "title": "Account",
+                "password": "pw-candidate-4"
+              }
+            },
+            {
+              "time": 1766700160,
+              "digest": "715f4f3dab708d594301862f7855202f013bced15ae548d9fcb9e8e71ea17a76",
+              "size": 50,
+              "content": {
+                "title": "Account",
+                "password": "pw-candidate-1"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "deleted_local": [],
+    "deleted_remote": []
+  },
+  "expected": {
+    "effective_limits": {
+      "history_max_items": 2,
+      "history_max_size": 6291456
+    },
+    "entries": [
+      {
+        "id": "00112233445566778899aabbccddeeff",
+        "current": {
+          "source": {
+            "side": "remote",
+            "kind": "current"
+          },
+          "time": 1766700200,
+          "digest": "9126b74a80069c5e112e657a6aedc601b8fc9fd3760d5205c87d6db2b88f7755",
+          "size": 50
+        },
+        "history": [
+          {
+            "source": {
+              "side": "remote",
+              "kind": "history",
+              "index": 0
+            },
+            "time": 1766700150,
+            "digest": "543b684ac1e5b704dc727cde46bc2301963f6774fc5a7792d478cf9ec86ef480",
+            "size": 50
+          },
+          {
+            "source": {
+              "side": "remote",
+              "kind": "history",
+              "index": 1
+            },
+            "time": 1766700160,
+            "digest": "715f4f3dab708d594301862f7855202f013bced15ae548d9fcb9e8e71ea17a76",
+            "size": 50
+          }
+        ]
+      }
+    ],
+    "deleted": [],
+    "local_changed": true,
+    "remote_changed": false,
+    "losing_edits_trimmed": 1
+  }
+}

@@ -8,10 +8,12 @@ This is **KeePassWM Core** ([`wmdanor/keepasswm-core`](https://github.com/wmdano
 
 ```text
 keepasswm-core/
+  rules/merge.md          Versioned merge rules specification (v1)
+  cases/merge/            Shared JSON merge cases and cross-platform fingerprint vectors
   crates/ffi/             The ONLY crate with unsafe code, and the ONLY crate apps link
     include/keepasswm_core.h   Manual C99/C++ header for the 3 fixed C ABI functions
   docs/                   Shared workflow documentation
-  scripts/dev/            CI and audit gate tooling
+  scripts/dev/            CI, case validation, and audit gate tooling
 ```
 
 When new modules are added (only after maintainer approval):
@@ -33,9 +35,10 @@ The compiler catches memory errors, not wrong rules, needless copies, hidden pan
 5. **Deterministic ordering:** Use sorted collections (`BTreeMap`, `BTreeSet`) wherever iteration order can affect outputs. `HashMap` iteration order varies between runs.
 6. **Keep functions short and rule-named:** Name functions after the rule they implement and keep them small and readable.
 7. **FFI boundary safety (`crates/ffi`):**
-   - `crates/ffi` is the **only** crate permitted to use `unsafe` code (`#![deny(unsafe_code)]` at crate root, with narrowly scoped `#[allow(unsafe_code, reason = "...")]` and `// SAFETY:` comments on each block).
+   - `crates/ffi` is the **only** crate permitted to use `unsafe` code (`#![deny(unsafe_code)]` at crate root, with narrowly scoped `#[allow(unsafe_code, reason = "...")]` and `// SAFETY:` comments on every `unsafe` block—including in tests—enforced by `undocumented_unsafe_blocks = "deny"`).
    - Every `extern "C"` function MUST wrap its body in `std::panic::catch_unwind` and return a fixed-width `kpwm_status_t` (`i32`) status code (`OK`, `BAD_INPUT`, `UNKNOWN_OP`, `INTERNAL_ERROR`). Never allow a panic to unwind across `extern "C"`. Release builds keep `panic = "unwind"` and `overflow-checks = true`.
-   - Reject NULL or misaligned pointers, empty or oversized inputs (`> KPWM_MAX_INPUT_BYTES`), invalid UTF-8, malformed JSON, unknown fields (`#[serde(deny_unknown_fields)]`), duplicate keys, malformed values, unknown operations, and unsupported rules versions.
+   - **Never include request data in panic or assertion messages in non-test code:** Rust's default panic hook writes panic messages to stderr before `catch_unwind` returns, and we do not install a global panic hook that would affect the host application. Never format caller-supplied values (such as operation inputs, entry IDs, or fingerprints) into panic or assertion messages.
+   - Reject NULL or misaligned pointers, empty or oversized inputs (`> KPWM_MAX_INPUT_BYTES`), invalid UTF-8, malformed JSON, positional JSON arrays where JSON objects are expected, unknown fields (`#[serde(deny_unknown_fields)]`), duplicate keys, malformed values, unknown operations, and unsupported rules versions.
    - Maintain a `#[cfg(test)]`-only panic test proving that a forced panic inside `kpwm_core_call` returns `KPWM_STATUS_INTERNAL_ERROR` cleanly without aborting and without leaving a panic trigger in release builds.
 8. **Peer reviewer methodology:** When reviewing a rule module PR, start from the rules document—not from the code or the author's explanation—and add at least one new test case of your own.
 
@@ -74,11 +77,12 @@ Choose in this order:
 | Strict Clippy check | `cargo clippy --workspace --all-targets --locked -- -D warnings` |
 | Unit tests | `cargo test --workspace --locked` |
 | Release build (`staticlib` + `cdylib`) | `cargo build --release --locked` |
-| C99 header + staticlib smoke test | `cc -std=c99 -Wall -Wextra -Werror -pedantic -Icrates/ffi/include crates/ffi/tests/c_smoke.c target/release/libkeepasswm_core.a -lpthread -ldl -lm -o /tmp/c_smoke && /tmp/c_smoke && rm -f /tmp/c_smoke` |
+| C99 & C++17 staticlib smoke tests | `cc -std=c99 -Wall -Wextra -Werror -pedantic -Icrates/ffi/include crates/ffi/tests/c_smoke.c target/release/libkeepasswm_core.a -lpthread -ldl -lm -o /tmp/c_smoke && /tmp/c_smoke && c++ -std=c++17 -Wall -Wextra -Werror -pedantic -Icrates/ffi/include -x c++ crates/ffi/tests/c_smoke.c -x none target/release/libkeepasswm_core.a -lpthread -ldl -lm -o /tmp/cpp_smoke && /tmp/cpp_smoke && rm -f /tmp/c_smoke /tmp/cpp_smoke` |
 | Dependency/license/advisory check | `cargo deny --locked check` |
 | Mutation testing (full workspace) | `cargo mutants --cargo-arg=--locked --no-shuffle` |
 | Miri UB & memory check (`ffi` crate) | `cargo +nightly-2026-12-26 miri test -p keepasswm-core-ffi --locked` |
 | Offline PR audit-gate self-test | `python3 scripts/dev/check-pr-security-audit.py --self-test` |
+| Validate shared merge cases | `python3 scripts/dev/validate-cases.py` |
 
 ---
 
@@ -102,5 +106,5 @@ Every PR into `main` follows [`docs/CROSS_AGENT_WORKFLOW.md`](docs/CROSS_AGENT_W
 - [ ] Nothing hand-written duplicates a built-in or already-used library (see [Use Built-In and Proven Code First](#use-built-in-and-proven-code-first)); any exception or new dependency is justified in the PR description.
 - [ ] Changes are on a PR branch targeting `main` (never direct push) and stay inside a single module/scope.
 - [ ] `Cargo.lock` is committed and up to date with `Cargo.toml`.
-- [ ] `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, `cargo build --release --locked`, C99 staticlib smoke test, `cargo deny --locked check`, `cargo mutants`, Miri on `keepasswm-core-ffi`, and `python3 scripts/dev/check-pr-security-audit.py --self-test` all pass.
+- [ ] `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, `cargo build --release --locked`, C99 & C++17 staticlib smoke tests, `cargo deny --locked check`, `cargo mutants`, Miri on `keepasswm-core-ffi`, `python3 scripts/dev/check-pr-security-audit.py --self-test`, and `python3 scripts/dev/validate-cases.py` all pass.
 - [ ] All GitHub CI checks, independent peer code review (all comments addressed or replied to), and required PR Security Audit(s) (`PASS` on current `HEAD`, `security-audit/transparent-review`) are green, with the PR handed to the maintainer (`action-required:human`) for final sign-off and merge.

@@ -1,0 +1,354 @@
+{
+  "id": "01_losing_edit_matches_older_history_full",
+  "description": "Open Point #1: losing edit (OLD at t+100) matches an older history item (OLD at t+1) while history is full (max_items=10); promoted to t+100 and survives while v2 is evicted.",
+  "rules": 1,
+  "kind": "two_device",
+  "input": {
+    "limits_local": {
+      "history_max_items": 10,
+      "history_max_size": 6291456
+    },
+    "limits_remote": {
+      "history_max_items": 10,
+      "history_max_size": 6291456
+    },
+    "entries": [
+      {
+        "id": "00112233445566778899aabbccddeeff",
+        "local": {
+          "current": {
+            "time": 1766700100,
+            "digest": "2805776d5ab28a75f3dc9e188f9dc8b7c77091f5efa49382dbd8620de6293f62",
+            "size": 36,
+            "content": {
+              "title": "Mail",
+              "password": "OLD"
+            }
+          },
+          "history": [
+            {
+              "time": 1766700001,
+              "digest": "2805776d5ab28a75f3dc9e188f9dc8b7c77091f5efa49382dbd8620de6293f62",
+              "size": 36,
+              "content": {
+                "title": "Mail",
+                "password": "OLD"
+              }
+            },
+            {
+              "time": 1766700002,
+              "digest": "72821699e12d26eafaa68f208569a6a030fe50920432228350b98dcc6aa6daff",
+              "size": 35,
+              "content": {
+                "title": "Mail",
+                "password": "v2"
+              }
+            },
+            {
+              "time": 1766700003,
+              "digest": "acedfc1825dbfc5a1145c084e1dd82ed7796f192a2916c36734195da2a032561",
+              "size": 35,
+              "content": {
+                "title": "Mail",
+                "password": "v3"
+              }
+            },
+            {
+              "time": 1766700004,
+              "digest": "1223a71e98b3e8c48ef9a0cc42232f2de159feb7d62b1b624b125f9ca1e390c7",
+              "size": 35,
+              "content": {
+                "title": "Mail",
+                "password": "v4"
+              }
+            },
+            {
+              "time": 1766700005,
+              "digest": "403869747ffde987c47ad75f02a9eb6380a96275f8bf8a38241c2db9c1a1e870",
+              "size": 35,
+              "content": {
+                "title": "Mail",
+                "password": "v5"
+              }
+            },
+            {
+              "time": 1766700006,
+              "digest": "036ad99a47e7c1f6e5650e1409ff71cb8dbba646cd652d82f8f4ecaf7a20c26d",
+              "size": 35,
+              "content": {
+                "title": "Mail",
+                "password": "v6"
+              }
+            },
+            {
+              "time": 1766700007,
+              "digest": "c8b97ea24a68f49c79dc4fa200b8c358610ce5f517cbffc0360abb64d1070fa0",
+              "size": 35,
+              "content": {
+                "title": "Mail",
+                "password": "v7"
+              }
+            },
+            {
+              "time": 1766700008,
+              "digest": "9c0fc6c74467d7e77b43edff39c0538657fdd6ad73e98c0a2dee713ac49b1a15",
+              "size": 35,
+              "content": {
+                "title": "Mail",
+                "password": "v8"
+              }
+            },
+            {
+              "time": 1766700009,
+              "digest": "5ad0578b151788d3001bf397704134da77b63fe4368aaa00975f064ff6f80d8b",
+              "size": 35,
+              "content": {
+                "title": "Mail",
+                "password": "v9"
+              }
+            },
+            {
+              "time": 1766700010,
+              "digest": "6baec2518c42ee0de5c8d8c8f76b6742798e5276b7585828fe197105c37afc3e",
+              "size": 36,
+              "content": {
+                "title": "Mail",
+                "password": "v10"
+              }
+            }
+          ]
+        },
+        "remote": {
+          "current": {
+            "time": 1766700200,
+            "digest": "817cf9e3e0a6bca383075a65648cb2c8eed408fcafb303341f00c42d25b85f7f",
+            "size": 36,
+            "content": {
+              "title": "Mail",
+              "password": "NEW"
+            }
+          },
+          "history": [
+            {
+              "time": 1766700002,
+              "digest": "72821699e12d26eafaa68f208569a6a030fe50920432228350b98dcc6aa6daff",
+              "size": 35,
+              "content": {
+                "title": "Mail",
+                "password": "v2"
+              }
+            },
+            {
+              "time": 1766700003,
+              "digest": "acedfc1825dbfc5a1145c084e1dd82ed7796f192a2916c36734195da2a032561",
+              "size": 35,
+              "content": {
+                "title": "Mail",
+                "password": "v3"
+              }
+            },
+            {
+              "time": 1766700004,
+              "digest": "1223a71e98b3e8c48ef9a0cc42232f2de159feb7d62b1b624b125f9ca1e390c7",
+              "size": 35,
+              "content": {
+                "title": "Mail",
+                "password": "v4"
+              }
+            },
+            {
+              "time": 1766700005,
+              "digest": "403869747ffde987c47ad75f02a9eb6380a96275f8bf8a38241c2db9c1a1e870",
+              "size": 35,
+              "content": {
+                "title": "Mail",
+                "password": "v5"
+              }
+            },
+            {
+              "time": 1766700006,
+              "digest": "036ad99a47e7c1f6e5650e1409ff71cb8dbba646cd652d82f8f4ecaf7a20c26d",
+              "size": 35,
+              "content": {
+                "title": "Mail",
+                "password": "v6"
+              }
+            },
+            {
+              "time": 1766700007,
+              "digest": "c8b97ea24a68f49c79dc4fa200b8c358610ce5f517cbffc0360abb64d1070fa0",
+              "size": 35,
+              "content": {
+                "title": "Mail",
+                "password": "v7"
+              }
+            },
+            {
+              "time": 1766700008,
+              "digest": "9c0fc6c74467d7e77b43edff39c0538657fdd6ad73e98c0a2dee713ac49b1a15",
+              "size": 35,
+              "content": {
+                "title": "Mail",
+                "password": "v8"
+              }
+            },
+            {
+              "time": 1766700009,
+              "digest": "5ad0578b151788d3001bf397704134da77b63fe4368aaa00975f064ff6f80d8b",
+              "size": 35,
+              "content": {
+                "title": "Mail",
+                "password": "v9"
+              }
+            },
+            {
+              "time": 1766700010,
+              "digest": "6baec2518c42ee0de5c8d8c8f76b6742798e5276b7585828fe197105c37afc3e",
+              "size": 36,
+              "content": {
+                "title": "Mail",
+                "password": "v10"
+              }
+            },
+            {
+              "time": 1766700150,
+              "digest": "18dd5020586cdef0e93bdbeaa8eea2526be6124ca4b3df776b0c2de1bed7a2d5",
+              "size": 36,
+              "content": {
+                "title": "Mail",
+                "password": "v11"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "deleted_local": [],
+    "deleted_remote": []
+  },
+  "expected": {
+    "effective_limits": {
+      "history_max_items": 10,
+      "history_max_size": 6291456
+    },
+    "entries": [
+      {
+        "id": "00112233445566778899aabbccddeeff",
+        "current": {
+          "source": {
+            "side": "remote",
+            "kind": "current"
+          },
+          "time": 1766700200,
+          "digest": "817cf9e3e0a6bca383075a65648cb2c8eed408fcafb303341f00c42d25b85f7f",
+          "size": 36
+        },
+        "history": [
+          {
+            "source": {
+              "side": "local",
+              "kind": "history",
+              "index": 2
+            },
+            "time": 1766700003,
+            "digest": "acedfc1825dbfc5a1145c084e1dd82ed7796f192a2916c36734195da2a032561",
+            "size": 35
+          },
+          {
+            "source": {
+              "side": "local",
+              "kind": "history",
+              "index": 3
+            },
+            "time": 1766700004,
+            "digest": "1223a71e98b3e8c48ef9a0cc42232f2de159feb7d62b1b624b125f9ca1e390c7",
+            "size": 35
+          },
+          {
+            "source": {
+              "side": "local",
+              "kind": "history",
+              "index": 4
+            },
+            "time": 1766700005,
+            "digest": "403869747ffde987c47ad75f02a9eb6380a96275f8bf8a38241c2db9c1a1e870",
+            "size": 35
+          },
+          {
+            "source": {
+              "side": "local",
+              "kind": "history",
+              "index": 5
+            },
+            "time": 1766700006,
+            "digest": "036ad99a47e7c1f6e5650e1409ff71cb8dbba646cd652d82f8f4ecaf7a20c26d",
+            "size": 35
+          },
+          {
+            "source": {
+              "side": "local",
+              "kind": "history",
+              "index": 6
+            },
+            "time": 1766700007,
+            "digest": "c8b97ea24a68f49c79dc4fa200b8c358610ce5f517cbffc0360abb64d1070fa0",
+            "size": 35
+          },
+          {
+            "source": {
+              "side": "local",
+              "kind": "history",
+              "index": 7
+            },
+            "time": 1766700008,
+            "digest": "9c0fc6c74467d7e77b43edff39c0538657fdd6ad73e98c0a2dee713ac49b1a15",
+            "size": 35
+          },
+          {
+            "source": {
+              "side": "local",
+              "kind": "history",
+              "index": 8
+            },
+            "time": 1766700009,
+            "digest": "5ad0578b151788d3001bf397704134da77b63fe4368aaa00975f064ff6f80d8b",
+            "size": 35
+          },
+          {
+            "source": {
+              "side": "local",
+              "kind": "history",
+              "index": 9
+            },
+            "time": 1766700010,
+            "digest": "6baec2518c42ee0de5c8d8c8f76b6742798e5276b7585828fe197105c37afc3e",
+            "size": 36
+          },
+          {
+            "source": {
+              "side": "local",
+              "kind": "current"
+            },
+            "time": 1766700100,
+            "digest": "2805776d5ab28a75f3dc9e188f9dc8b7c77091f5efa49382dbd8620de6293f62",
+            "size": 36
+          },
+          {
+            "source": {
+              "side": "remote",
+              "kind": "history",
+              "index": 9
+            },
+            "time": 1766700150,
+            "digest": "18dd5020586cdef0e93bdbeaa8eea2526be6124ca4b3df776b0c2de1bed7a2d5",
+            "size": 36
+          }
+        ]
+      }
+    ],
+    "deleted": [],
+    "local_changed": true,
+    "remote_changed": true,
+    "losing_edits_trimmed": 0
+  }
+}

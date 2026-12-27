@@ -1,0 +1,296 @@
+{
+  "id": "32_three_devices_same_second_tie_and_deletion",
+  "description": "Open Point #6 + Rule 7: three devices with a 3-way same-second conflict on E1 (all at t+500) and a delete-vs-edit race on E2 (edit@100, delete@105, edit@110); each sync order converges cleanly to D1 == D2 == D3 and settles with zero loops.",
+  "rules": 1,
+  "kind": "three_device",
+  "devices": {
+    "a": {
+      "limits": {
+        "history_max_items": 10,
+        "history_max_size": 6291456
+      },
+      "entries": [
+        {
+          "id": "00112233445566778899aabbccddeeff",
+          "current": {
+            "time": 1766700500,
+            "digest": "4b5411718e4de3146c67d43630f957af1d2b283bd37455fde319e0d9920a977a",
+            "size": 50,
+            "content": {
+              "title": "Account",
+              "password": "pw-candidate-3"
+            }
+          },
+          "history": []
+        },
+        {
+          "id": "11111111222222223333333344444444",
+          "current": {
+            "time": 1766700100,
+            "digest": "a0140db88c679fc17a08810d9f2511b29cf19b5d0aa5cf77dbb8ef025aae562a",
+            "size": 43,
+            "content": {
+              "title": "E2",
+              "password": "example-beta"
+            }
+          },
+          "history": []
+        }
+      ],
+      "deleted": []
+    },
+    "b": {
+      "limits": {
+        "history_max_items": 10,
+        "history_max_size": 6291456
+      },
+      "entries": [
+        {
+          "id": "00112233445566778899aabbccddeeff",
+          "current": {
+            "time": 1766700500,
+            "digest": "543b684ac1e5b704dc727cde46bc2301963f6774fc5a7792d478cf9ec86ef480",
+            "size": 50,
+            "content": {
+              "title": "Account",
+              "password": "pw-candidate-4"
+            }
+          },
+          "history": []
+        }
+      ],
+      "deleted": [
+        {
+          "id": "11111111222222223333333344444444",
+          "time": 1766700105
+        }
+      ]
+    },
+    "c": {
+      "limits": {
+        "history_max_items": 10,
+        "history_max_size": 6291456
+      },
+      "entries": [
+        {
+          "id": "00112233445566778899aabbccddeeff",
+          "current": {
+            "time": 1766700500,
+            "digest": "715f4f3dab708d594301862f7855202f013bced15ae548d9fcb9e8e71ea17a76",
+            "size": 50,
+            "content": {
+              "title": "Account",
+              "password": "pw-candidate-1"
+            }
+          },
+          "history": []
+        },
+        {
+          "id": "11111111222222223333333344444444",
+          "current": {
+            "time": 1766700110,
+            "digest": "c03161197b4015db4ac841ff862a895339bf94af3fff6aeb14aedb6881f6af6f",
+            "size": 44,
+            "content": {
+              "title": "E2",
+              "password": "example-alpha"
+            }
+          },
+          "history": []
+        }
+      ],
+      "deleted": []
+    }
+  },
+  "orders": [
+    {
+      "name": "ab_ac_bc_ab",
+      "steps": [
+        [
+          "a",
+          "b"
+        ],
+        [
+          "a",
+          "c"
+        ],
+        [
+          "b",
+          "c"
+        ],
+        [
+          "a",
+          "b"
+        ]
+      ],
+      "expected_final": {
+        "effective_limits": {
+          "history_max_items": 10,
+          "history_max_size": 6291456
+        },
+        "entries": [
+          {
+            "id": "00112233445566778899aabbccddeeff",
+            "current": {
+              "time": 1766700500,
+              "digest": "715f4f3dab708d594301862f7855202f013bced15ae548d9fcb9e8e71ea17a76",
+              "size": 50
+            },
+            "history": [
+              {
+                "time": 1766700498,
+                "digest": "4b5411718e4de3146c67d43630f957af1d2b283bd37455fde319e0d9920a977a",
+                "size": 50
+              },
+              {
+                "time": 1766700499,
+                "digest": "543b684ac1e5b704dc727cde46bc2301963f6774fc5a7792d478cf9ec86ef480",
+                "size": 50
+              }
+            ]
+          },
+          {
+            "id": "11111111222222223333333344444444",
+            "current": {
+              "time": 1766700110,
+              "digest": "c03161197b4015db4ac841ff862a895339bf94af3fff6aeb14aedb6881f6af6f",
+              "size": 44
+            },
+            "history": []
+          }
+        ],
+        "deleted": []
+      }
+    },
+    {
+      "name": "bc_ab_ac_bc",
+      "steps": [
+        [
+          "b",
+          "c"
+        ],
+        [
+          "a",
+          "b"
+        ],
+        [
+          "a",
+          "c"
+        ],
+        [
+          "b",
+          "c"
+        ]
+      ],
+      "expected_final": {
+        "effective_limits": {
+          "history_max_items": 10,
+          "history_max_size": 6291456
+        },
+        "entries": [
+          {
+            "id": "00112233445566778899aabbccddeeff",
+            "current": {
+              "time": 1766700500,
+              "digest": "715f4f3dab708d594301862f7855202f013bced15ae548d9fcb9e8e71ea17a76",
+              "size": 50
+            },
+            "history": [
+              {
+                "time": 1766700498,
+                "digest": "4b5411718e4de3146c67d43630f957af1d2b283bd37455fde319e0d9920a977a",
+                "size": 50
+              },
+              {
+                "time": 1766700499,
+                "digest": "543b684ac1e5b704dc727cde46bc2301963f6774fc5a7792d478cf9ec86ef480",
+                "size": 50
+              }
+            ]
+          },
+          {
+            "id": "11111111222222223333333344444444",
+            "current": {
+              "time": 1766700110,
+              "digest": "c03161197b4015db4ac841ff862a895339bf94af3fff6aeb14aedb6881f6af6f",
+              "size": 44
+            },
+            "history": [
+              {
+                "time": 1766700100,
+                "digest": "a0140db88c679fc17a08810d9f2511b29cf19b5d0aa5cf77dbb8ef025aae562a",
+                "size": 43
+              }
+            ]
+          }
+        ],
+        "deleted": []
+      }
+    },
+    {
+      "name": "ac_bc_ab_ac",
+      "steps": [
+        [
+          "a",
+          "c"
+        ],
+        [
+          "b",
+          "c"
+        ],
+        [
+          "a",
+          "b"
+        ],
+        [
+          "a",
+          "c"
+        ]
+      ],
+      "expected_final": {
+        "effective_limits": {
+          "history_max_items": 10,
+          "history_max_size": 6291456
+        },
+        "entries": [
+          {
+            "id": "00112233445566778899aabbccddeeff",
+            "current": {
+              "time": 1766700500,
+              "digest": "715f4f3dab708d594301862f7855202f013bced15ae548d9fcb9e8e71ea17a76",
+              "size": 50
+            },
+            "history": [
+              {
+                "time": 1766700498,
+                "digest": "4b5411718e4de3146c67d43630f957af1d2b283bd37455fde319e0d9920a977a",
+                "size": 50
+              },
+              {
+                "time": 1766700499,
+                "digest": "543b684ac1e5b704dc727cde46bc2301963f6774fc5a7792d478cf9ec86ef480",
+                "size": 50
+              }
+            ]
+          },
+          {
+            "id": "11111111222222223333333344444444",
+            "current": {
+              "time": 1766700110,
+              "digest": "c03161197b4015db4ac841ff862a895339bf94af3fff6aeb14aedb6881f6af6f",
+              "size": 44
+            },
+            "history": [
+              {
+                "time": 1766700100,
+                "digest": "a0140db88c679fc17a08810d9f2511b29cf19b5d0aa5cf77dbb8ef025aae562a",
+                "size": 43
+              }
+            ]
+          }
+        ],
+        "deleted": []
+      }
+    }
+  ]
+}

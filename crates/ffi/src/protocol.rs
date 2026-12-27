@@ -1,4 +1,8 @@
-use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::marker::PhantomData;
+
+use serde::de::{self, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 
 /// Maximum accepted UTF-8 JSON request length in bytes (16 MiB).
@@ -36,6 +40,53 @@ impl Status {
             Self::InternalError => 3,
         }
     }
+}
+
+/// Wrapper enforcing that `T` deserializes strictly from a JSON object (`{...}`),
+/// rejecting serde's default positional array (`[...]`) struct representation.
+#[derive(Debug)]
+struct JsonObject<T>(T);
+
+impl<'de, T> Deserialize<'de> for JsonObject<T>
+where
+    T: Deserialize<'de>,
+{
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct ObjectOnlyVisitor<T>(PhantomData<T>);
+
+        impl<'de, T> Visitor<'de> for ObjectOnlyVisitor<T>
+        where
+            T: Deserialize<'de>,
+        {
+            type Value = JsonObject<T>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+
+            fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let value = T::deserialize(de::value::MapAccessDeserializer::new(map))?;
+                Ok(JsonObject(value))
+            }
+        }
+
+        deserializer.deserialize_map(ObjectOnlyVisitor(PhantomData))
+    }
+}
+
+fn deserialize_json_object<'de, T>(raw: &'de str) -> Result<T, Status>
+where
+    T: Deserialize<'de>,
+{
+    serde_json::from_str::<JsonObject<T>>(raw)
+        .map(|wrapper| wrapper.0)
+        .map_err(|_| Status::BadInput)
 }
 
 #[derive(Debug, Serialize)]
@@ -102,8 +153,7 @@ pub fn version_json() -> Result<Vec<u8>, Status> {
 /// Validate and dispatch a UTF-8 JSON request payload.
 pub fn dispatch_json(input_bytes: &[u8]) -> Result<Vec<u8>, Status> {
     let input_str = std::str::from_utf8(input_bytes).map_err(|_| Status::BadInput)?;
-    let envelope: RequestEnvelope<'_> =
-        serde_json::from_str(input_str).map_err(|_| Status::BadInput)?;
+    let envelope: RequestEnvelope<'_> = deserialize_json_object(input_str)?;
 
     #[cfg(test)]
     maybe_trigger_test_panic(&envelope.op);
@@ -123,7 +173,7 @@ fn maybe_trigger_test_panic(op: &str) {
 }
 
 fn handle_core_ping(raw_input: &str) -> Result<Vec<u8>, Status> {
-    let input: PingInput = serde_json::from_str(raw_input).map_err(|_| Status::BadInput)?;
+    let input: PingInput = deserialize_json_object(raw_input)?;
     if input.message.len() > MAX_PING_MESSAGE_BYTES {
         return Err(Status::BadInput);
     }
@@ -136,4 +186,20 @@ fn handle_core_ping(raw_input: &str) -> Result<Vec<u8>, Status> {
         },
     };
     serde_json::to_vec(&response).map_err(|_| Status::InternalError)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_object_wrapper_reports_expected_type_for_non_objects() {
+        for bad in ["[]", r#"["hi"]"#, "null", "true", "42", r#""hi""#] {
+            let err = serde_json::from_str::<JsonObject<PingInput>>(bad).unwrap_err();
+            assert!(
+                err.to_string().contains("a JSON object"),
+                "unexpected error for {bad}: {err}"
+            );
+        }
+    }
 }

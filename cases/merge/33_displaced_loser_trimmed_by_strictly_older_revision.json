@@ -1,0 +1,108 @@
+{
+  "id": "33_displaced_loser_trimmed_by_strictly_older_revision",
+  "description": "History limit 2: loser@t+99 ties with a higher digest at t+99, then loses slot t+98 to a strictly older, higher-digest revision; losing_edits_trimmed=1.",
+  "rules": 1,
+  "kind": "two_device",
+  "input": {
+    "limits_local": {
+      "history_max_items": 2,
+      "history_max_size": -1
+    },
+    "limits_remote": {
+      "history_max_items": 2,
+      "history_max_size": -1
+    },
+    "entries": [
+      {
+        "id": "33333333333333333333333333333333",
+        "local": {
+          "current": {
+            "time": 1766700100,
+            "digest": "cb2ef1dcce8e2568ccda63220038ca19eb912ca1f69f98171578dba1ecaaecf5",
+            "size": 34,
+            "content": {
+              "title": "rev-8"
+            }
+          },
+          "history": [
+            {
+              "time": 1766700098,
+              "digest": "a081e7e239e522848da37c84b4321d1dda0fb60d8c81a873a9aa0091c10d0674",
+              "size": 34,
+              "content": {
+                "title": "rev-2"
+              }
+            },
+            {
+              "time": 1766700099,
+              "digest": "346fb9b3f6e58d8a7a34c052737ab5a92384385d4fa31c00a8847e148531d780",
+              "size": 34,
+              "content": {
+                "title": "rev-4"
+              }
+            }
+          ]
+        },
+        "remote": {
+          "current": {
+            "time": 1766700099,
+            "digest": "2dee0476b2a15e56d11487976a785c0ab14a4e28db7c671385bf7d215530a461",
+            "size": 34,
+            "content": {
+              "title": "rev-6"
+            }
+          },
+          "history": []
+        }
+      }
+    ],
+    "deleted_local": [],
+    "deleted_remote": []
+  },
+  "expected": {
+    "effective_limits": {
+      "history_max_items": 2,
+      "history_max_size": -1
+    },
+    "entries": [
+      {
+        "id": "33333333333333333333333333333333",
+        "current": {
+          "source": {
+            "side": "local",
+            "kind": "current"
+          },
+          "time": 1766700100,
+          "digest": "cb2ef1dcce8e2568ccda63220038ca19eb912ca1f69f98171578dba1ecaaecf5",
+          "size": 34
+        },
+        "history": [
+          {
+            "source": {
+              "side": "local",
+              "kind": "history",
+              "index": 0
+            },
+            "time": 1766700098,
+            "digest": "a081e7e239e522848da37c84b4321d1dda0fb60d8c81a873a9aa0091c10d0674",
+            "size": 34
+          },
+          {
+            "source": {
+              "side": "local",
+              "kind": "history",
+              "index": 1
+            },
+            "time": 1766700099,
+            "digest": "346fb9b3f6e58d8a7a34c052737ab5a92384385d4fa31c00a8847e148531d780",
+            "size": 34
+          }
+        ]
+      }
+    ],
+    "deleted": [],
+    "local_changed": false,
+    "remote_changed": true,
+    "losing_edits_trimmed": 1
+  }
+}

@@ -190,13 +190,16 @@ mod tests {
     fn take_output(ptr: *mut u8, len: usize) -> String {
         assert!(!ptr.is_null());
         assert!(len > 0);
+        // SAFETY: Caller passes the `(ptr, len)` pair returned by `kpwm_core_call` or
+        // `kpwm_core_version`, valid for `len` bytes until freed below.
         let bytes = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
+        // SAFETY: `(ptr, len)` was allocated by this library and is freed exactly once here.
         assert_eq!(unsafe { kpwm_core_free(ptr, len) }, KPWM_STATUS_OK);
         String::from_utf8(bytes).expect("FFI output must be valid UTF-8")
     }
 
     #[test]
-    fn abi_constants_match_c_header() {
+    fn abi_constants_have_expected_values() {
         assert_eq!(KPWM_STATUS_OK, 0);
         assert_eq!(KPWM_STATUS_BAD_INPUT, 1);
         assert_eq!(KPWM_STATUS_UNKNOWN_OP, 2);
@@ -209,6 +212,7 @@ mod tests {
         let mut out_ptr: *mut u8 = ptr::null_mut();
         let mut out_len: usize = 99;
 
+        // SAFETY: `out_ptr` and `out_len` are valid, aligned, non-overlapping stack locals.
         let status = unsafe { kpwm_core_version(&raw mut out_ptr, &raw mut out_len) };
         assert_eq!(status, KPWM_STATUS_OK);
 
@@ -225,16 +229,14 @@ mod tests {
         let mut out_ptr: *mut u8 = ptr::dangling_mut();
         let mut out_len: usize = 42;
 
-        assert_eq!(
-            unsafe { kpwm_core_version(ptr::null_mut(), &raw mut out_len) },
-            KPWM_STATUS_BAD_INPUT
-        );
+        // SAFETY: Null out-pointers are checked and rejected before dereference.
+        let status = unsafe { kpwm_core_version(ptr::null_mut(), &raw mut out_len) };
+        assert_eq!(status, KPWM_STATUS_BAD_INPUT);
         assert_eq!(out_len, 0);
 
-        assert_eq!(
-            unsafe { kpwm_core_version(&raw mut out_ptr, ptr::null_mut()) },
-            KPWM_STATUS_BAD_INPUT
-        );
+        // SAFETY: Null out-pointers are checked and rejected before dereference.
+        let status = unsafe { kpwm_core_version(&raw mut out_ptr, ptr::null_mut()) };
+        assert_eq!(status, KPWM_STATUS_BAD_INPUT);
         assert!(out_ptr.is_null());
 
         let mut buf = [0_u8; 32];
@@ -251,16 +253,14 @@ mod tests {
         let mut valid_len: usize = 7;
         let mut valid_ptr: *mut u8 = ptr::dangling_mut();
 
-        assert_eq!(
-            unsafe { kpwm_core_version(misaligned_ptr, &raw mut valid_len) },
-            KPWM_STATUS_BAD_INPUT
-        );
+        // SAFETY: Misaligned out-pointers are checked via `is_aligned()` before dereference.
+        let status = unsafe { kpwm_core_version(misaligned_ptr, &raw mut valid_len) };
+        assert_eq!(status, KPWM_STATUS_BAD_INPUT);
         assert_eq!(valid_len, 0);
 
-        assert_eq!(
-            unsafe { kpwm_core_version(&raw mut valid_ptr, misaligned_len) },
-            KPWM_STATUS_BAD_INPUT
-        );
+        // SAFETY: Misaligned out-pointers are checked via `is_aligned()` before dereference.
+        let status = unsafe { kpwm_core_version(&raw mut valid_ptr, misaligned_len) };
+        assert_eq!(status, KPWM_STATUS_BAD_INPUT);
         assert!(valid_ptr.is_null());
     }
 
@@ -277,6 +277,7 @@ mod tests {
 
             let mut out_ptr: *mut u8 = ptr::null_mut();
             let mut out_len: usize = 0;
+            // SAFETY: `req` bytes and out-parameter locals are valid for this call.
             let status = unsafe {
                 kpwm_core_call(req.as_ptr(), req.len(), &raw mut out_ptr, &raw mut out_len)
             };
@@ -295,11 +296,9 @@ mod tests {
         let mut out_ptr: *mut u8 = ptr::dangling_mut();
         let mut out_len: usize = 55;
 
-        // NULL input pointer
-        assert_eq!(
-            unsafe { kpwm_core_call(ptr::null(), 10, &raw mut out_ptr, &raw mut out_len) },
-            KPWM_STATUS_BAD_INPUT
-        );
+        // SAFETY: NULL `input_ptr` is rejected before reading memory; out-params are valid locals.
+        let status = unsafe { kpwm_core_call(ptr::null(), 10, &raw mut out_ptr, &raw mut out_len) };
+        assert_eq!(status, KPWM_STATUS_BAD_INPUT);
         assert!(out_ptr.is_null());
         assert_eq!(out_len, 0);
 
@@ -307,27 +306,26 @@ mod tests {
         let sample = b"{}";
         out_ptr = ptr::dangling_mut();
         out_len = 55;
-        assert_eq!(
-            unsafe { kpwm_core_call(sample.as_ptr(), 0, &raw mut out_ptr, &raw mut out_len) },
-            KPWM_STATUS_BAD_INPUT
-        );
+        // SAFETY: Zero length is rejected before reading memory; out-params are valid locals.
+        let status =
+            unsafe { kpwm_core_call(sample.as_ptr(), 0, &raw mut out_ptr, &raw mut out_len) };
+        assert_eq!(status, KPWM_STATUS_BAD_INPUT);
         assert!(out_ptr.is_null());
         assert_eq!(out_len, 0);
 
         // Oversized input length is rejected before reading memory
         out_ptr = ptr::dangling_mut();
         out_len = 55;
-        assert_eq!(
-            unsafe {
-                kpwm_core_call(
-                    sample.as_ptr(),
-                    MAX_INPUT_BYTES + 1,
-                    &raw mut out_ptr,
-                    &raw mut out_len,
-                )
-            },
-            KPWM_STATUS_BAD_INPUT
-        );
+        // SAFETY: Lengths above `MAX_INPUT_BYTES` are rejected before reading `input_ptr`.
+        let status = unsafe {
+            kpwm_core_call(
+                sample.as_ptr(),
+                MAX_INPUT_BYTES + 1,
+                &raw mut out_ptr,
+                &raw mut out_len,
+            )
+        };
+        assert_eq!(status, KPWM_STATUS_BAD_INPUT);
         assert!(out_ptr.is_null());
         assert_eq!(out_len, 0);
 
@@ -340,47 +338,44 @@ mod tests {
         let invalid_utf8: [u8; 3] = [0xFF, 0xFE, 0xFD];
         out_ptr = ptr::dangling_mut();
         out_len = 55;
-        assert_eq!(
-            unsafe {
-                kpwm_core_call(
-                    invalid_utf8.as_ptr(),
-                    invalid_utf8.len(),
-                    &raw mut out_ptr,
-                    &raw mut out_len,
-                )
-            },
-            KPWM_STATUS_BAD_INPUT
-        );
+        // SAFETY: `invalid_utf8` slice and out-param locals are valid for this call.
+        let status = unsafe {
+            kpwm_core_call(
+                invalid_utf8.as_ptr(),
+                invalid_utf8.len(),
+                &raw mut out_ptr,
+                &raw mut out_len,
+            )
+        };
+        assert_eq!(status, KPWM_STATUS_BAD_INPUT);
         assert!(out_ptr.is_null());
         assert_eq!(out_len, 0);
 
-        // Null out params
-        assert_eq!(
-            unsafe {
-                kpwm_core_call(
-                    sample.as_ptr(),
-                    sample.len(),
-                    ptr::null_mut(),
-                    &raw mut out_len,
-                )
-            },
-            KPWM_STATUS_BAD_INPUT
-        );
-        assert_eq!(
-            unsafe {
-                kpwm_core_call(
-                    sample.as_ptr(),
-                    sample.len(),
-                    &raw mut out_ptr,
-                    ptr::null_mut(),
-                )
-            },
-            KPWM_STATUS_BAD_INPUT
-        );
+        // SAFETY: Null out-pointers are checked and rejected before dereference.
+        let status = unsafe {
+            kpwm_core_call(
+                sample.as_ptr(),
+                sample.len(),
+                ptr::null_mut(),
+                &raw mut out_len,
+            )
+        };
+        assert_eq!(status, KPWM_STATUS_BAD_INPUT);
+
+        // SAFETY: Null out-pointers are checked and rejected before dereference.
+        let status = unsafe {
+            kpwm_core_call(
+                sample.as_ptr(),
+                sample.len(),
+                &raw mut out_ptr,
+                ptr::null_mut(),
+            )
+        };
+        assert_eq!(status, KPWM_STATUS_BAD_INPUT);
     }
 
     #[test]
-    fn call_rejects_malformed_json_unknown_fields_and_oversized_ping() {
+    fn call_rejects_malformed_json_unknown_fields_arrays_and_oversized_ping() {
         let too_long = "x".repeat(MAX_PING_MESSAGE_BYTES + 1);
         let too_long_req = serde_json::json!({
             "op": "core.ping",
@@ -392,6 +387,17 @@ mod tests {
         let bad_cases = [
             "not json",
             "{}",
+            "[]",
+            "null",
+            "true",
+            "123",
+            r#""core.ping""#,
+            r#"["core.ping",1,{"message":"hi"}]"#,
+            r#"{"op":"core.ping","rules":1,"input":["hi"]}"#,
+            r#"["core.ping",1,["hi"]]"#,
+            r#"{"op":"core.ping","rules":1,"input":null}"#,
+            r#"{"op":"core.ping","rules":1,"input":"hi"}"#,
+            r#"{"op":"core.ping","op":"core.ping","rules":1,"input":{"message":"hi"}}"#,
             r#"{"op":"core.ping","rules":1}"#,
             r#"{"op":"core.ping","rules":"1","input":{"message":"hi"}}"#,
             r#"{"op":"core.ping","rules":-1,"input":{"message":"hi"}}"#,
@@ -407,6 +413,7 @@ mod tests {
         for case in bad_cases {
             let mut out_ptr: *mut u8 = ptr::dangling_mut();
             let mut out_len: usize = 99;
+            // SAFETY: `case` bytes and out-param locals are valid for this call.
             let status = unsafe {
                 kpwm_core_call(
                     case.as_ptr(),
@@ -432,6 +439,7 @@ mod tests {
         for case in cases {
             let mut out_ptr: *mut u8 = ptr::dangling_mut();
             let mut out_len: usize = 99;
+            // SAFETY: `case` bytes and out-param locals are valid for this call.
             let status = unsafe {
                 kpwm_core_call(
                     case.as_ptr(),
@@ -452,6 +460,7 @@ mod tests {
         let mut out_ptr: *mut u8 = ptr::dangling_mut();
         let mut out_len: usize = 77;
 
+        // SAFETY: `req` bytes and out-param locals are valid for this call.
         let status =
             unsafe { kpwm_core_call(req.as_ptr(), req.len(), &raw mut out_ptr, &raw mut out_len) };
         assert_eq!(status, KPWM_STATUS_INTERNAL_ERROR);
@@ -461,28 +470,28 @@ mod tests {
 
     #[test]
     fn free_handles_null_and_invalid_arguments_safely() {
-        assert_eq!(
-            unsafe { kpwm_core_free(ptr::null_mut(), 0) },
-            KPWM_STATUS_OK
-        );
-        assert_eq!(
-            unsafe { kpwm_core_free(ptr::null_mut(), 1) },
-            KPWM_STATUS_BAD_INPUT
-        );
-        assert_eq!(
-            unsafe { kpwm_core_free(ptr::dangling_mut(), 0) },
-            KPWM_STATUS_BAD_INPUT
-        );
-        assert_eq!(
-            unsafe { kpwm_core_free(ptr::dangling_mut(), usize::MAX) },
-            KPWM_STATUS_BAD_INPUT
-        );
+        // SAFETY: `(NULL, 0)` is a documented no-op.
+        let status = unsafe { kpwm_core_free(ptr::null_mut(), 0) };
+        assert_eq!(status, KPWM_STATUS_OK);
+
+        // SAFETY: NULL with non-zero length is rejected before dereference.
+        let status = unsafe { kpwm_core_free(ptr::null_mut(), 1) };
+        assert_eq!(status, KPWM_STATUS_BAD_INPUT);
+
+        // SAFETY: Zero length is rejected before constructing or freeing a Box.
+        let status = unsafe { kpwm_core_free(ptr::dangling_mut(), 0) };
+        assert_eq!(status, KPWM_STATUS_BAD_INPUT);
+
+        // SAFETY: Lengths exceeding `isize::MAX` are rejected before freeing.
+        let status = unsafe { kpwm_core_free(ptr::dangling_mut(), usize::MAX) };
+        assert_eq!(status, KPWM_STATUS_BAD_INPUT);
     }
 
     #[test]
     fn write_output_rejects_empty_buffer() {
         let mut out_ptr: *mut u8 = ptr::null_mut();
         let mut out_len: usize = 0;
+        // SAFETY: `out_ptr` and `out_len` are valid, aligned stack locals.
         let result = unsafe { write_output(Vec::new(), &raw mut out_ptr, &raw mut out_len) };
         assert_eq!(result, Err(Status::InternalError));
         assert!(out_ptr.is_null());
@@ -499,6 +508,7 @@ mod tests {
                     );
                     let mut out_ptr: *mut u8 = ptr::null_mut();
                     let mut out_len: usize = 0;
+                    // SAFETY: `req` bytes and out-param locals are valid for this call.
                     let status = unsafe {
                         kpwm_core_call(req.as_ptr(), req.len(), &raw mut out_ptr, &raw mut out_len)
                     };

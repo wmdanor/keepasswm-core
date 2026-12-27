@@ -1,0 +1,111 @@
+{
+  "id": "18_history_size_limit_greedy_skip_keeps_smaller_older",
+  "description": "Rule 6 greedy-skip: history_max_size=120 keeps newest 60-byte revision, skips oversized 180-byte revision at t+150 without consuming a timestamp slot, and still keeps older 50-byte revision at t+100 (total 110 bytes).",
+  "rules": 1,
+  "kind": "two_device",
+  "input": {
+    "limits_local": {
+      "history_max_items": 10,
+      "history_max_size": 120
+    },
+    "limits_remote": {
+      "history_max_items": 10,
+      "history_max_size": 120
+    },
+    "entries": [
+      {
+        "id": "00112233445566778899aabbccddeeff",
+        "local": {
+          "current": {
+            "time": 1766700300,
+            "digest": "9f983937316a50737724b2528551e2f12a0e36fd5e78ecfd28781e974bd62cfa",
+            "size": 50,
+            "content": {
+              "title": "W",
+              "password": "wwwwwwwwwwwwwwwwwwww"
+            }
+          },
+          "history": [
+            {
+              "time": 1766700100,
+              "digest": "04da7ba51859de4f0d344379483c500315d109938537d6ac6e19b967fa2edacc",
+              "size": 50,
+              "content": {
+                "title": "O",
+                "password": "oooooooooooooooooooo"
+              }
+            },
+            {
+              "time": 1766700150,
+              "digest": "f94bcf183fff0dc4cf89d0eaba8790467343c866bca92c276cde7d7337813424",
+              "size": 180,
+              "content": {
+                "title": "H",
+                "password": "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh"
+              }
+            }
+          ]
+        },
+        "remote": {
+          "current": {
+            "time": 1766700200,
+            "digest": "765965353c9f666632157e81709ac1deac9cbe3e09be7c7dee84476ab0d9c267",
+            "size": 60,
+            "content": {
+              "title": "N",
+              "password": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnn"
+            }
+          },
+          "history": []
+        }
+      }
+    ],
+    "deleted_local": [],
+    "deleted_remote": []
+  },
+  "expected": {
+    "effective_limits": {
+      "history_max_items": 10,
+      "history_max_size": 120
+    },
+    "entries": [
+      {
+        "id": "00112233445566778899aabbccddeeff",
+        "current": {
+          "source": {
+            "side": "local",
+            "kind": "current"
+          },
+          "time": 1766700300,
+          "digest": "9f983937316a50737724b2528551e2f12a0e36fd5e78ecfd28781e974bd62cfa",
+          "size": 50
+        },
+        "history": [
+          {
+            "source": {
+              "side": "local",
+              "kind": "history",
+              "index": 0
+            },
+            "time": 1766700100,
+            "digest": "04da7ba51859de4f0d344379483c500315d109938537d6ac6e19b967fa2edacc",
+            "size": 50
+          },
+          {
+            "source": {
+              "side": "remote",
+              "kind": "current"
+            },
+            "time": 1766700200,
+            "digest": "765965353c9f666632157e81709ac1deac9cbe3e09be7c7dee84476ab0d9c267",
+            "size": 60
+          }
+        ]
+      }
+    ],
+    "deleted": [],
+    "local_changed": true,
+    "remote_changed": true,
+    "losing_edits_trimmed": 0
+  }
+}

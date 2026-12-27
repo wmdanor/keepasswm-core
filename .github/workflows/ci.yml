@@ -33,7 +33,7 @@ jobs:
           persist-credentials: false
 
       - name: Install pinned Rust toolchain
-        run: rustup show
+        run: rustup toolchain install
 
       - name: Cache Cargo dependencies and build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -47,8 +47,11 @@ jobs:
       - name: Run security audit gate parser self-test
         run: python3 scripts/dev/check-pr-security-audit.py --self-test
 
+      - name: Validate shared merge cases
+        run: python3 scripts/dev/validate-cases.py
+
   test:
-    name: Tests, Release Build & C99 FFI Smoke Test
+    name: Tests, Release Build & C/C++ FFI Smoke Test
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -58,7 +61,7 @@ jobs:
           persist-credentials: false
 
       - name: Install pinned Rust toolchain
-        run: rustup show
+        run: rustup toolchain install
 
       - name: Cache Cargo dependencies and build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -69,7 +72,7 @@ jobs:
       - name: Build release staticlib and cdylib
         run: cargo build --release --locked
 
-      - name: Compile and run C99 staticlib smoke test
+      - name: Compile and run C99 and C++17 staticlib smoke tests
         run: |
           cc -std=c99 -Wall -Wextra -Werror -pedantic \
             -Icrates/ffi/include \
@@ -78,6 +81,13 @@ jobs:
             -lpthread -ldl -lm \
             -o target/release/c_smoke
           ./target/release/c_smoke
+          c++ -std=c++17 -Wall -Wextra -Werror -pedantic \
+            -Icrates/ffi/include \
+            -x c++ crates/ffi/tests/c_smoke.c \
+            -x none target/release/libkeepasswm_core.a \
+            -lpthread -ldl -lm \
+            -o target/release/cpp_smoke
+          ./target/release/cpp_smoke
 
   deny:
     name: Cargo Deny (Advisories, Licenses, Bans, Sources)
@@ -93,7 +103,7 @@ jobs:
           persist-credentials: false
 
       - name: Install pinned Rust toolchain
-        run: rustup show
+        run: rustup toolchain install
 
       - name: Download and verify pinned cargo-deny
         run: |
@@ -126,7 +136,7 @@ jobs:
           persist-credentials: false
 
       - name: Install pinned Rust toolchain
-        run: rustup show
+        run: rustup toolchain install
 
       - name: Cache Cargo dependencies and build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -151,12 +161,14 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           if [ "${EVENT_NAME}" = "pull_request" ]; then
-            git diff "origin/${BASE_REF}...HEAD" -- crates/ > /tmp/pr-crates.diff
-            if [ ! -s /tmp/pr-crates.diff ]; then
+            diff_file="$(mktemp)"
+            trap 'rm -f "${diff_file}"' EXIT
+            git diff "origin/${BASE_REF}...HEAD" -- crates/ > "${diff_file}"
+            if [ ! -s "${diff_file}" ]; then
               echo "No Rust crate changes in this PR; skipping diff mutation test."
               exit 0
             fi
-            cargo mutants --in-diff /tmp/pr-crates.diff --cargo-arg=--locked --no-shuffle
+            cargo mutants --in-diff "${diff_file}" --cargo-arg=--locked --no-shuffle
           else
             cargo mutants --cargo-arg=--locked --no-shuffle
           fi
