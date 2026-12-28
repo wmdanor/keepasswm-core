@@ -16,6 +16,10 @@ pub enum MergeError {
     InvalidHistoryLimit,
     /// Two entries in the same input shared the same entry identifier.
     DuplicateEntryId,
+    /// Two deletion tombstones on the same side shared the same entry identifier.
+    DuplicateDeletedId,
+    /// An entry appeared as both live and deleted on the same side.
+    SameSideLiveAndDeleted,
     /// An entry had neither a local nor a remote live revision.
     MissingBothSides,
     /// Two revisions of the same entry had identical digests with different sizes.
@@ -34,6 +38,8 @@ impl fmt::Display for MergeError {
             Self::TimeOutOfRange => "timestamp outside allowed range",
             Self::InvalidHistoryLimit => "history limit below -1",
             Self::DuplicateEntryId => "duplicate entry id in input",
+            Self::DuplicateDeletedId => "duplicate deleted entry id on same side",
+            Self::SameSideLiveAndDeleted => "entry is both live and deleted on the same side",
             Self::MissingBothSides => "entry has neither local nor remote side",
             Self::InconsistentDigestSize => "conflicting sizes for identical digest",
             Self::TimestampClampUnderflow => "history timestamp clamp underflowed MIN_TIME",
