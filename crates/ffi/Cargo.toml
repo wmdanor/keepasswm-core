@@ -12,6 +12,7 @@ name = "keepasswm_core"
 crate-type = ["rlib", "staticlib", "cdylib"]
 
 [dependencies]
+keepasswm-core-merge = { path = "../merge", version = "0.1.0" }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 

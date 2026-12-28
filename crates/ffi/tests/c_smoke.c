@@ -34,8 +34,9 @@ int main(void) {
         fprintf(stderr, "kpwm_core_version failed: status=%d\n", status);
         return 1;
     }
-    if (!assert_contains(out_ptr, out_len, "\"core.ping\"")) {
-        fprintf(stderr, "kpwm_core_version missing core.ping\n");
+    if (!assert_contains(out_ptr, out_len, "\"core.ping\"") ||
+        !assert_contains(out_ptr, out_len, "\"merge.plan\"")) {
+        fprintf(stderr, "kpwm_core_version missing expected operations\n");
         (void)kpwm_core_free(out_ptr, out_len);
         return 1;
     }
@@ -60,6 +61,53 @@ int main(void) {
     }
     if (kpwm_core_free(out_ptr, out_len) != KPWM_STATUS_OK) {
         fprintf(stderr, "kpwm_core_free failed after call\n");
+        return 1;
+    }
+
+    /* 2b. kpwm_core_call with valid merge.plan (live entry + deletion tombstone) */
+    const char *merge_req =
+        "{\"op\":\"merge.plan\",\"rules\":1,\"input\":{"
+        "\"limits_local\":{\"history_max_items\":10,\"history_max_size\":-1},"
+        "\"limits_remote\":{\"history_max_items\":10,\"history_max_size\":-1},"
+        "\"entries\":[{\"id\":\"00112233445566778899aabbccddeeff\","
+        "\"local\":{\"current\":{\"time\":1766700100,"
+        "\"digest\":\"1111111111111111111111111111111111111111111111111111111111111111\","
+        "\"size\":50},\"history\":[]},"
+        "\"remote\":null}],"
+        "\"deleted_local\":[],"
+        "\"deleted_remote\":[{\"id\":\"00112233445566778899aabbccddeeff\",\"time\":1766700200}]"
+        "}}";
+    out_ptr = NULL;
+    out_len = 0;
+    status = kpwm_core_call((const uint8_t *)merge_req, strlen(merge_req), &out_ptr, &out_len);
+    if (status != KPWM_STATUS_OK || out_ptr == NULL || out_len == 0) {
+        fprintf(stderr, "kpwm_core_call merge.plan failed: status=%d\n", status);
+        return 1;
+    }
+    if (!assert_contains(out_ptr, out_len, "\"merge.plan\"") ||
+        !assert_contains(out_ptr, out_len, "\"deleted\":[{\"id\":\"00112233445566778899aabbccddeeff\",\"time\":1766700200}]") ||
+        !assert_contains(out_ptr, out_len, "\"local_changed\":true") ||
+        !assert_contains(out_ptr, out_len, "\"remote_changed\":false")) {
+        fprintf(stderr, "kpwm_core_call merge.plan response mismatch\n");
+        (void)kpwm_core_free(out_ptr, out_len);
+        return 1;
+    }
+    if (kpwm_core_free(out_ptr, out_len) != KPWM_STATUS_OK) {
+        fprintf(stderr, "kpwm_core_free failed after merge.plan\n");
+        return 1;
+    }
+
+    /* 2c. kpwm_core_call rejects merge.plan nested positional array */
+    const char *merge_bad =
+        "{\"op\":\"merge.plan\",\"rules\":1,\"input\":{"
+        "\"limits_local\":[10,-1],"
+        "\"limits_remote\":{\"history_max_items\":10,\"history_max_size\":-1},"
+        "\"entries\":[],\"deleted_local\":[],\"deleted_remote\":[]}}";
+    out_ptr = NULL;
+    out_len = 321;
+    status = kpwm_core_call((const uint8_t *)merge_bad, strlen(merge_bad), &out_ptr, &out_len);
+    if (status != KPWM_STATUS_BAD_INPUT || out_ptr != NULL || out_len != 0) {
+        fprintf(stderr, "kpwm_core_call merge.plan bad input check failed: status=%d\n", status);
         return 1;
     }
 

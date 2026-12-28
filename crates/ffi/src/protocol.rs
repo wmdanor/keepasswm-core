@@ -1,6 +1,7 @@
 use std::fmt;
 use std::marker::PhantomData;
 
+use keepasswm_core_merge::MergeInput;
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
@@ -19,6 +20,12 @@ pub const CORE_PING_OP: &str = "core.ping";
 
 /// Rules version for `core.ping`.
 pub const CORE_PING_RULES_VERSION: u32 = 1;
+
+/// Operation identifier for the v1 database sync merge planner.
+pub const MERGE_PLAN_OP: &str = "merge.plan";
+
+/// Rules version for `merge.plan`.
+pub const MERGE_PLAN_RULES_VERSION: u32 = 1;
 
 /// Status codes returned across the C FFI boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,10 +109,16 @@ struct VersionResponse {
     operations: &'static [OperationInfo],
 }
 
-static SUPPORTED_OPERATIONS: &[OperationInfo] = &[OperationInfo {
-    op: CORE_PING_OP,
-    rules: &[CORE_PING_RULES_VERSION],
-}];
+static SUPPORTED_OPERATIONS: &[OperationInfo] = &[
+    OperationInfo {
+        op: CORE_PING_OP,
+        rules: &[CORE_PING_RULES_VERSION],
+    },
+    OperationInfo {
+        op: MERGE_PLAN_OP,
+        rules: &[MERGE_PLAN_RULES_VERSION],
+    },
+];
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -160,6 +173,7 @@ pub fn dispatch_json(input_bytes: &[u8]) -> Result<Vec<u8>, Status> {
 
     match (envelope.op.as_str(), envelope.rules) {
         (CORE_PING_OP, CORE_PING_RULES_VERSION) => handle_core_ping(envelope.input.get()),
+        (MERGE_PLAN_OP, MERGE_PLAN_RULES_VERSION) => handle_merge_plan(envelope.input.get()),
         _ => Err(Status::UnknownOp),
     }
 }
@@ -184,6 +198,18 @@ fn handle_core_ping(raw_input: &str) -> Result<Vec<u8>, Status> {
         output: PingOutput {
             message: input.message,
         },
+    };
+    serde_json::to_vec(&response).map_err(|_| Status::InternalError)
+}
+
+fn handle_merge_plan(raw_input: &str) -> Result<Vec<u8>, Status> {
+    let input: MergeInput = serde_json::from_str(raw_input).map_err(|_| Status::BadInput)?;
+    let output = keepasswm_core_merge::plan_merge(&input).map_err(|_| Status::BadInput)?;
+
+    let response = ResponseEnvelope {
+        op: MERGE_PLAN_OP,
+        rules: MERGE_PLAN_RULES_VERSION,
+        output,
     };
     serde_json::to_vec(&response).map_err(|_| Status::InternalError)
 }

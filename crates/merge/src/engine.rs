@@ -1,11 +1,11 @@
 use std::cmp::{Ordering, Reverse};
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use crate::error::MergeError;
 use crate::types::{
-    Digest, EntryId, EntrySides, EntrySize, HistoryLimits, InputRevision, LiveMergeInput,
-    LiveMergeOutput, MergeChanges, MergedEntry, MergedEntryOutcome, OutputRevision, RevisionSource,
-    Side, SideChange, SideEntry, UnixSeconds,
+    DeletedEntry, Digest, EntryId, EntrySides, EntrySize, HistoryLimits, InputRevision,
+    MergeChanges, MergeInput, MergeOutput, MergedEntry, MergedEntryOutcome, OutputRevision,
+    RevisionSource, Side, SideChange, SideEntry, UnixSeconds,
 };
 
 /// Deduplicated history candidate awaiting downward heap sweep placement.
@@ -44,48 +44,168 @@ enum SweepCursor {
     Exhausted,
 }
 
-/// Plan a winner-and-history merge across a batch of live entries (`rules/merge.md` Rules 1–6).
+/// Plan a full database sync merge across live entries and deletion tombstones
+/// (`rules/merge.md` Rules 1–7, Sections 6.1–6.4 and 7).
 ///
 /// # Errors
-/// Returns [`MergeError`] when the input contains duplicate entry IDs, inconsistent sizes for
-/// the same digest within an entry, or timestamps that underflow `MIN_TIME` during clamping or
-/// collision resolution.
-pub fn plan_live_merge(input: &LiveMergeInput) -> Result<LiveMergeOutput, MergeError> {
+/// Returns [`MergeError`] when the input contains duplicate entry or tombstone IDs,
+/// a same-side live-and-deleted contradiction, inconsistent sizes for the same digest
+/// within an entry, or timestamps that underflow `MIN_TIME` during clamping or collision
+/// resolution.
+pub fn plan_merge(input: &MergeInput) -> Result<MergeOutput, MergeError> {
     let effective_limits =
         HistoryLimits::resolve_effective(input.limits_local, input.limits_remote);
 
-    let mut indexed: BTreeMap<EntryId, &EntrySides> = BTreeMap::new();
+    let mut entries_by_id: BTreeMap<EntryId, &EntrySides> = BTreeMap::new();
     for entry in &input.entries {
-        if indexed.insert(entry.id, &entry.sides).is_some() {
+        validate_entry_digest_sizes(&entry.sides)?;
+        if entries_by_id.insert(entry.id, &entry.sides).is_some() {
             return Err(MergeError::DuplicateEntryId);
         }
     }
 
-    let mut merged_entries = Vec::with_capacity(indexed.len());
+    let deleted_local = index_deleted_side(&input.deleted_local, &entries_by_id, Side::Local)?;
+    let deleted_remote = index_deleted_side(&input.deleted_remote, &entries_by_id, Side::Remote)?;
+
+    let mut all_ids: BTreeSet<EntryId> = BTreeSet::new();
+    all_ids.extend(entries_by_id.keys().copied());
+    all_ids.extend(deleted_local.keys().copied());
+    all_ids.extend(deleted_remote.keys().copied());
+
+    let mut merged_entries = Vec::with_capacity(entries_by_id.len());
+    let mut merged_deleted = Vec::new();
     let mut local_change = SideChange::Unchanged;
     let mut remote_change = SideChange::Unchanged;
     let mut losing_edits_trimmed: u64 = 0;
 
-    for (id, sides) in indexed {
-        let outcome = merge_live_entry(id, sides, effective_limits)?;
-        if !side_matches_merged(sides.local(), &outcome.entry) {
-            local_change = SideChange::Changed;
+    for id in all_ids {
+        if let Some(&sides) = entries_by_id.get(&id) {
+            if let Some((live_side, del_time)) =
+                resolve_deletion_beats_live(id, sides, &deleted_local, &deleted_remote)
+            {
+                merged_deleted.push(DeletedEntry { id, time: del_time });
+                match live_side {
+                    Side::Local => local_change = SideChange::Changed,
+                    Side::Remote => remote_change = SideChange::Changed,
+                }
+            } else {
+                let outcome = merge_live_entry(id, sides, effective_limits)?;
+                if !side_matches_merged(sides.local(), &outcome.entry) {
+                    local_change = SideChange::Changed;
+                }
+                if !side_matches_merged(sides.remote(), &outcome.entry) {
+                    remote_change = SideChange::Changed;
+                }
+                if outcome.losing_edit_trimmed {
+                    losing_edits_trimmed = losing_edits_trimmed.saturating_add(1);
+                }
+                merged_entries.push(outcome.entry);
+            }
+        } else {
+            resolve_tombstone_only(
+                id,
+                deleted_local.get(&id).copied(),
+                deleted_remote.get(&id).copied(),
+                &mut merged_deleted,
+                &mut local_change,
+                &mut remote_change,
+            );
         }
-        if !side_matches_merged(sides.remote(), &outcome.entry) {
-            remote_change = SideChange::Changed;
-        }
-        if outcome.losing_edit_trimmed {
-            losing_edits_trimmed = losing_edits_trimmed.saturating_add(1);
-        }
-        merged_entries.push(outcome.entry);
     }
 
-    Ok(LiveMergeOutput {
+    Ok(MergeOutput {
         effective_limits,
         entries: merged_entries,
+        deleted: merged_deleted,
         changes: MergeChanges::from_sides(local_change, remote_change),
         losing_edits_trimmed,
     })
+}
+
+/// Section 7 #4 & #6: index one side's deletion tombstones, rejecting duplicate IDs on that side
+/// and same-side live-and-deleted contradictions.
+fn index_deleted_side(
+    deleted: &[DeletedEntry],
+    entries_by_id: &BTreeMap<EntryId, &EntrySides>,
+    side: Side,
+) -> Result<BTreeMap<EntryId, UnixSeconds>, MergeError> {
+    let mut by_id: BTreeMap<EntryId, UnixSeconds> = BTreeMap::new();
+    for item in deleted {
+        if by_id.insert(item.id, item.time).is_some() {
+            return Err(MergeError::DuplicateDeletedId);
+        }
+        let live_on_same_side = entries_by_id.get(&item.id).is_some_and(|sides| match side {
+            Side::Local => sides.local().is_some(),
+            Side::Remote => sides.remote().is_some(),
+        });
+        if live_on_same_side {
+            return Err(MergeError::SameSideLiveAndDeleted);
+        }
+    }
+    Ok(by_id)
+}
+
+/// Rule 7 (Section 6.2 #2): when an entry is live on one side and deleted on the other,
+/// deletion wins strictly when `live.current.time < deletion_time`.
+/// An edit at or after `deletion_time` (`>=`, including exact same-second tie) survives.
+fn resolve_deletion_beats_live(
+    id: EntryId,
+    sides: &EntrySides,
+    deleted_local: &BTreeMap<EntryId, UnixSeconds>,
+    deleted_remote: &BTreeMap<EntryId, UnixSeconds>,
+) -> Option<(Side, UnixSeconds)> {
+    match sides {
+        EntrySides::Both { .. } => None,
+        EntrySides::LocalOnly(live) => deleted_remote
+            .get(&id)
+            .copied()
+            .filter(|&del_time| live.current.time < del_time)
+            .map(|del_time| (Side::Local, del_time)),
+        EntrySides::RemoteOnly(live) => deleted_local
+            .get(&id)
+            .copied()
+            .filter(|&del_time| live.current.time < del_time)
+            .map(|del_time| (Side::Remote, del_time)),
+    }
+}
+
+/// Rule 7 (Section 6.2 #4): merge tombstones for an ID not live on either side, keeping the
+/// later deletion timestamp and updating side change flags.
+fn resolve_tombstone_only(
+    id: EntryId,
+    local_del: Option<UnixSeconds>,
+    remote_del: Option<UnixSeconds>,
+    merged_deleted: &mut Vec<DeletedEntry>,
+    local_change: &mut SideChange,
+    remote_change: &mut SideChange,
+) {
+    match (local_del, remote_del) {
+        (Some(local_time), Some(remote_time)) => {
+            let time = local_time.max(remote_time);
+            merged_deleted.push(DeletedEntry { id, time });
+            if local_time != time {
+                *local_change = SideChange::Changed;
+            }
+            if remote_time != time {
+                *remote_change = SideChange::Changed;
+            }
+        }
+        (Some(local_time), None) => {
+            merged_deleted.push(DeletedEntry {
+                id,
+                time: local_time,
+            });
+            *remote_change = SideChange::Changed;
+        }
+        (None, Some(remote_time)) => {
+            merged_deleted.push(DeletedEntry {
+                id,
+                time: remote_time,
+            });
+            *local_change = SideChange::Changed;
+        }
+        (None, None) => {}
+    }
 }
 
 /// Section 6.3: merge one live entry's current revision and history under `effective_limits`.

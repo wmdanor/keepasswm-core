@@ -220,8 +220,11 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(parsed["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(parsed["abi"], 1);
+        assert_eq!(parsed["operations"].as_array().unwrap().len(), 2);
         assert_eq!(parsed["operations"][0]["op"], "core.ping");
-        assert_eq!(parsed["operations"][0]["rules"][0], 1);
+        assert_eq!(parsed["operations"][0]["rules"], serde_json::json!([1]));
+        assert_eq!(parsed["operations"][1]["op"], "merge.plan");
+        assert_eq!(parsed["operations"][1]["rules"], serde_json::json!([1]));
     }
 
     #[test]
@@ -515,6 +518,207 @@ mod tests {
                     assert_eq!(status, KPWM_STATUS_OK);
                     let text = take_output(out_ptr, out_len);
                     assert!(text.contains(&format!("thread-{idx}")));
+                })
+            })
+            .collect();
+
+        for handle in handles {
+            handle.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn merge_plan_round_trips_live_and_deletions_via_c_abi() {
+        let id_live = "00112233445566778899aabbccddeeff";
+        let id_del_wins = "11111111222222223333333344444444";
+        let id_del_both = "22222222333333334444444455555555";
+        let dig_a = "1111111111111111111111111111111111111111111111111111111111111111";
+        let dig_b = "2222222222222222222222222222222222222222222222222222222222222222";
+        let dig_c = "3333333333333333333333333333333333333333333333333333333333333333";
+
+        let req = serde_json::json!({
+            "op": "merge.plan",
+            "rules": 1,
+            "input": {
+                "limits_local": { "history_max_items": 0, "history_max_size": -1 },
+                "limits_remote": { "history_max_items": 0, "history_max_size": -1 },
+                "entries": [
+                    {
+                        "id": id_live,
+                        "local": {
+                            "current": { "time": 1_766_700_100, "digest": dig_a, "size": 50 },
+                            "history": []
+                        },
+                        "remote": {
+                            "current": { "time": 1_766_700_100, "digest": dig_b, "size": 55 },
+                            "history": []
+                        }
+                    },
+                    {
+                        "id": id_del_wins,
+                        "local": {
+                            "current": { "time": 1_766_700_100, "digest": dig_c, "size": 40 },
+                            "history": []
+                        },
+                        "remote": null
+                    }
+                ],
+                "deleted_local": [
+                    { "id": id_del_both, "time": 1_766_700_100 }
+                ],
+                "deleted_remote": [
+                    { "id": id_del_wins, "time": 1_766_700_200 },
+                    { "id": id_del_both, "time": 1_766_700_250 }
+                ]
+            }
+        })
+        .to_string();
+
+        let mut out_ptr: *mut u8 = ptr::null_mut();
+        let mut out_len: usize = 0;
+        // SAFETY: `req` bytes and out-parameter locals are valid for this call.
+        let status =
+            unsafe { kpwm_core_call(req.as_ptr(), req.len(), &raw mut out_ptr, &raw mut out_len) };
+        assert_eq!(status, KPWM_STATUS_OK);
+
+        let text = take_output(out_ptr, out_len);
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed["op"], "merge.plan");
+        assert_eq!(parsed["rules"], 1);
+        assert_eq!(
+            parsed["output"],
+            serde_json::json!({
+                "effective_limits": { "history_max_items": 0, "history_max_size": -1 },
+                "entries": [
+                    {
+                        "id": id_live,
+                        "current": {
+                            "source": { "side": "remote", "kind": "current" },
+                            "time": 1_766_700_100,
+                            "digest": dig_b,
+                            "size": 55
+                        },
+                        "history": []
+                    }
+                ],
+                "deleted": [
+                    { "id": id_del_wins, "time": 1_766_700_200 },
+                    { "id": id_del_both, "time": 1_766_700_250 }
+                ],
+                "local_changed": true,
+                "remote_changed": false,
+                "losing_edits_trimmed": 1
+            })
+        );
+    }
+
+    #[test]
+    fn merge_plan_rejects_bad_inputs_nested_arrays_duplicate_keys_and_min_time_clamp() {
+        let id = "00112233445566778899aabbccddeeff";
+        let dig1 = "1111111111111111111111111111111111111111111111111111111111111111";
+        let dig2 = "2222222222222222222222222222222222222222222222222222222222222222";
+
+        let bad_cases = [
+            // Positional JSON array for outer input
+            r#"{"op":"merge.plan","rules":1,"input":[{"history_max_items":10,"history_max_size":-1},{"history_max_items":10,"history_max_size":-1},[],[],[]]}"#.to_string(),
+            // Positional JSON array for nested limits_local
+            r#"{"op":"merge.plan","rules":1,"input":{"limits_local":[10,-1],"limits_remote":{"history_max_items":10,"history_max_size":-1},"entries":[],"deleted_local":[],"deleted_remote":[]}}"#.to_string(),
+            // Positional JSON array for nested entry element
+            format!(r#"{{"op":"merge.plan","rules":1,"input":{{"limits_local":{{"history_max_items":10,"history_max_size":-1}},"limits_remote":{{"history_max_items":10,"history_max_size":-1}},"entries":[["{id}",{{"current":{{"time":100,"digest":"{dig1}","size":50}},"history":[]}},null]],"deleted_local":[],"deleted_remote":[]}}}}"#),
+            // Positional JSON array for nested SideEntry
+            format!(r#"{{"op":"merge.plan","rules":1,"input":{{"limits_local":{{"history_max_items":10,"history_max_size":-1}},"limits_remote":{{"history_max_items":10,"history_max_size":-1}},"entries":[{{"id":"{id}","local":[{{"time":100,"digest":"{dig1}","size":50}},[]],"remote":null}}],"deleted_local":[],"deleted_remote":[]}}}}"#),
+            // Positional JSON array for nested InputRevision (current)
+            format!(r#"{{"op":"merge.plan","rules":1,"input":{{"limits_local":{{"history_max_items":10,"history_max_size":-1}},"limits_remote":{{"history_max_items":10,"history_max_size":-1}},"entries":[{{"id":"{id}","local":{{"current":[100,"{dig1}",50],"history":[]}},"remote":null}}],"deleted_local":[],"deleted_remote":[]}}}}"#),
+            // Positional JSON array for nested InputRevision (history)
+            format!(r#"{{"op":"merge.plan","rules":1,"input":{{"limits_local":{{"history_max_items":10,"history_max_size":-1}},"limits_remote":{{"history_max_items":10,"history_max_size":-1}},"entries":[{{"id":"{id}","local":{{"current":{{"time":200,"digest":"{dig2}","size":50}},"history":[[100,"{dig1}",50]]}},"remote":null}}],"deleted_local":[],"deleted_remote":[]}}}}"#),
+            // Positional JSON array for nested DeletedEntry
+            format!(r#"{{"op":"merge.plan","rules":1,"input":{{"limits_local":{{"history_max_items":10,"history_max_size":-1}},"limits_remote":{{"history_max_items":10,"history_max_size":-1}},"entries":[],"deleted_local":[["{id}",100]],"deleted_remote":[]}}}}"#),
+            // Unknown field in nested InputRevision
+            format!(r#"{{"op":"merge.plan","rules":1,"input":{{"limits_local":{{"history_max_items":10,"history_max_size":-1}},"limits_remote":{{"history_max_items":10,"history_max_size":-1}},"entries":[{{"id":"{id}","local":{{"current":{{"time":100,"digest":"{dig1}","size":50,"extra":1}},"history":[]}},"remote":null}}],"deleted_local":[],"deleted_remote":[]}}}}"#),
+            // Duplicate JSON key in input
+            r#"{"op":"merge.plan","rules":1,"input":{"limits_local":{"history_max_items":10,"history_max_size":-1},"limits_local":{"history_max_items":10,"history_max_size":-1},"limits_remote":{"history_max_items":10,"history_max_size":-1},"entries":[],"deleted_local":[],"deleted_remote":[]}}"#.to_string(),
+            // Duplicate JSON key in nested DeletedEntry
+            format!(r#"{{"op":"merge.plan","rules":1,"input":{{"limits_local":{{"history_max_items":10,"history_max_size":-1}},"limits_remote":{{"history_max_items":10,"history_max_size":-1}},"entries":[],"deleted_local":[{{"id":"{id}","time":100,"time":200}}],"deleted_remote":[]}}}}"#),
+            // Missing explicit "remote" key (omitted instead of null)
+            format!(r#"{{"op":"merge.plan","rules":1,"input":{{"limits_local":{{"history_max_items":10,"history_max_size":-1}},"limits_remote":{{"history_max_items":10,"history_max_size":-1}},"entries":[{{"id":"{id}","local":{{"current":{{"time":100,"digest":"{dig1}","size":50}},"history":[]}}}}],"deleted_local":[],"deleted_remote":[]}}}}"#),
+            // Both local and remote null
+            format!(r#"{{"op":"merge.plan","rules":1,"input":{{"limits_local":{{"history_max_items":10,"history_max_size":-1}},"limits_remote":{{"history_max_items":10,"history_max_size":-1}},"entries":[{{"id":"{id}","local":null,"remote":null}}],"deleted_local":[],"deleted_remote":[]}}}}"#),
+            // Invalid uppercase hex digest
+            format!(r#"{{"op":"merge.plan","rules":1,"input":{{"limits_local":{{"history_max_items":10,"history_max_size":-1}},"limits_remote":{{"history_max_items":10,"history_max_size":-1}},"entries":[{{"id":"{id}","local":{{"current":{{"time":100,"digest":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","size":50}},"history":[]}},"remote":null}}],"deleted_local":[],"deleted_remote":[]}}}}"#),
+            // History limit < -1
+            r#"{"op":"merge.plan","rules":1,"input":{"limits_local":{"history_max_items":-2,"history_max_size":-1},"limits_remote":{"history_max_items":10,"history_max_size":-1},"entries":[],"deleted_local":[],"deleted_remote":[]}}"#.to_string(),
+            // Duplicate ID in deleted_local
+            format!(r#"{{"op":"merge.plan","rules":1,"input":{{"limits_local":{{"history_max_items":10,"history_max_size":-1}},"limits_remote":{{"history_max_items":10,"history_max_size":-1}},"entries":[],"deleted_local":[{{"id":"{id}","time":100}},{{"id":"{id}","time":200}}],"deleted_remote":[]}}}}"#),
+            // Same-side live + deleted contradiction
+            format!(r#"{{"op":"merge.plan","rules":1,"input":{{"limits_local":{{"history_max_items":10,"history_max_size":-1}},"limits_remote":{{"history_max_items":10,"history_max_size":-1}},"entries":[{{"id":"{id}","local":{{"current":{{"time":100,"digest":"{dig1}","size":50}},"history":[]}},"remote":null}}],"deleted_local":[{{"id":"{id}","time":200}}],"deleted_remote":[]}}}}"#),
+            // Case 35: MIN_TIME clamp underflow when history_max_items != 0
+            format!(r#"{{"op":"merge.plan","rules":1,"input":{{"limits_local":{{"history_max_items":1,"history_max_size":-1}},"limits_remote":{{"history_max_items":1,"history_max_size":-1}},"entries":[{{"id":"{id}","local":{{"current":{{"time":-62135596800,"digest":"{dig1}","size":36}},"history":[]}},"remote":{{"current":{{"time":-62135596800,"digest":"{dig2}","size":36}},"history":[]}}}}],"deleted_local":[],"deleted_remote":[]}}}}"#),
+        ];
+
+        for case in &bad_cases {
+            let mut out_ptr: *mut u8 = ptr::dangling_mut();
+            let mut out_len: usize = 99;
+            // SAFETY: `case` bytes and out-param locals are valid for this call.
+            let status = unsafe {
+                kpwm_core_call(
+                    case.as_ptr(),
+                    case.len(),
+                    &raw mut out_ptr,
+                    &raw mut out_len,
+                )
+            };
+            assert_eq!(status, KPWM_STATUS_BAD_INPUT, "case failed: {case}");
+            assert!(out_ptr.is_null(), "out_ptr not cleared for: {case}");
+            assert_eq!(out_len, 0, "out_len not cleared for: {case}");
+        }
+
+        // Unsupported rules versions for merge.plan return KPWM_STATUS_UNKNOWN_OP
+        for bad_rules in [0_u32, 2_u32] {
+            let req = format!(
+                r#"{{"op":"merge.plan","rules":{bad_rules},"input":{{"limits_local":{{"history_max_items":10,"history_max_size":-1}},"limits_remote":{{"history_max_items":10,"history_max_size":-1}},"entries":[],"deleted_local":[],"deleted_remote":[]}}}}"#
+            );
+            let mut out_ptr: *mut u8 = ptr::dangling_mut();
+            let mut out_len: usize = 99;
+            // SAFETY: `req` bytes and out-param locals are valid for this call.
+            let status = unsafe {
+                kpwm_core_call(req.as_ptr(), req.len(), &raw mut out_ptr, &raw mut out_len)
+            };
+            assert_eq!(status, KPWM_STATUS_UNKNOWN_OP);
+            assert!(out_ptr.is_null());
+            assert_eq!(out_len, 0);
+        }
+    }
+
+    #[test]
+    fn merge_plan_calls_are_independent_across_threads() {
+        let handles: Vec<_> = (0..4_u8)
+            .map(|idx| {
+                std::thread::spawn(move || {
+                    let id = format!("{idx:02x}").repeat(16);
+                    let time = 1_766_700_000_i64 + i64::from(idx);
+                    let req = serde_json::json!({
+                        "op": "merge.plan",
+                        "rules": 1,
+                        "input": {
+                            "limits_local": { "history_max_items": 10, "history_max_size": -1 },
+                            "limits_remote": { "history_max_items": 10, "history_max_size": -1 },
+                            "entries": [],
+                            "deleted_local": [{ "id": id, "time": time }],
+                            "deleted_remote": []
+                        }
+                    })
+                    .to_string();
+                    let mut out_ptr: *mut u8 = ptr::null_mut();
+                    let mut out_len: usize = 0;
+                    // SAFETY: `req` bytes and out-param locals are valid for this call.
+                    let status = unsafe {
+                        kpwm_core_call(req.as_ptr(), req.len(), &raw mut out_ptr, &raw mut out_len)
+                    };
+                    assert_eq!(status, KPWM_STATUS_OK);
+                    let text = take_output(out_ptr, out_len);
+                    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+                    assert_eq!(parsed["output"]["deleted"][0]["id"], id);
+                    assert_eq!(parsed["output"]["deleted"][0]["time"], time);
                 })
             })
             .collect();

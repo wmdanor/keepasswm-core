@@ -1,6 +1,7 @@
 use std::fmt::{self, Write as _};
+use std::marker::PhantomData;
 
-use serde::de::{self, Deserializer};
+use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde::ser::{self, Serializer};
 use serde::{Deserialize, Serialize};
 
@@ -289,13 +290,32 @@ impl<'de> Deserialize<'de> for HistoryLimit {
 }
 
 /// Pair of database history retention caps (item count and total byte size).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct HistoryLimits {
     /// Maximum number of history revisions kept per entry.
     pub history_max_items: HistoryLimit,
     /// Maximum total `kpwm-entry-size-v1` bytes kept across an entry's history.
     pub history_max_size: HistoryLimit,
+}
+
+impl<'de> Deserialize<'de> for HistoryLimits {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            history_max_items: HistoryLimit,
+            history_max_size: HistoryLimit,
+        }
+
+        let raw: Raw = deserialize_object_only(deserializer)?;
+        Ok(Self {
+            history_max_items: raw.history_max_items,
+            history_max_size: raw.history_max_size,
+        })
+    }
 }
 
 impl HistoryLimits {
@@ -362,8 +382,7 @@ impl RevisionSource {
 }
 
 /// Metadata for one input revision (never contains entry secrets).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct InputRevision {
     /// Whole UTC Unix modification time.
     pub time: UnixSeconds,
@@ -373,14 +392,55 @@ pub struct InputRevision {
     pub size: EntrySize,
 }
 
+impl<'de> Deserialize<'de> for InputRevision {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            time: UnixSeconds,
+            digest: Digest,
+            size: EntrySize,
+        }
+
+        let raw: Raw = deserialize_object_only(deserializer)?;
+        Ok(Self {
+            time: raw.time,
+            digest: raw.digest,
+            size: raw.size,
+        })
+    }
+}
+
 /// One side's live representation of an entry (`current` plus `history`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SideEntry {
     /// Active current revision on this side.
     pub current: InputRevision,
     /// Historical revisions on this side (arbitrary input order).
     pub history: Vec<InputRevision>,
+}
+
+impl<'de> Deserialize<'de> for SideEntry {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            current: InputRevision,
+            history: Vec<InputRevision>,
+        }
+
+        let raw: Raw = deserialize_object_only(deserializer)?;
+        Ok(Self {
+            current: raw.current,
+            history: raw.history,
+        })
+    }
 }
 
 /// Presence of an entry across the local and remote sides (at least one side is present).
@@ -444,15 +504,98 @@ pub struct EntryInput {
     pub sides: EntrySides,
 }
 
-/// Input to the Step 6 live winner-and-history merge planner.
+impl<'de> Deserialize<'de> for EntryInput {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            id: EntryId,
+            #[serde(default, deserialize_with = "deserialize_present_nullable")]
+            local: NullableField<SideEntry>,
+            #[serde(default, deserialize_with = "deserialize_present_nullable")]
+            remote: NullableField<SideEntry>,
+        }
+
+        let raw: Raw = deserialize_object_only(deserializer)?;
+        let local = raw.local.into_present("local")?;
+        let remote = raw.remote.into_present("remote")?;
+        let sides = EntrySides::from_options(local, remote)
+            .map_err(|_| de::Error::custom("entry must have at least one non-null side"))?;
+        Ok(Self { id: raw.id, sides })
+    }
+}
+
+/// One entry deletion tombstone (`id` and whole-second UTC deletion timestamp).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct DeletedEntry {
+    /// Canonical entry UUID.
+    pub id: EntryId,
+    /// Whole UTC Unix timestamp when the entry was deleted.
+    pub time: UnixSeconds,
+}
+
+impl<'de> Deserialize<'de> for DeletedEntry {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            id: EntryId,
+            time: UnixSeconds,
+        }
+
+        let raw: Raw = deserialize_object_only(deserializer)?;
+        Ok(Self {
+            id: raw.id,
+            time: raw.time,
+        })
+    }
+}
+
+/// Full input to the `merge.plan` (rules v1) merge planner, including deletion tombstones.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LiveMergeInput {
+pub struct MergeInput {
     /// History limits configured on the local database.
     pub limits_local: HistoryLimits,
     /// History limits configured on the remote database.
     pub limits_remote: HistoryLimits,
     /// Live entries from local and/or remote databases.
     pub entries: Vec<EntryInput>,
+    /// Deletion tombstones present on the local database.
+    pub deleted_local: Vec<DeletedEntry>,
+    /// Deletion tombstones present on the remote database.
+    pub deleted_remote: Vec<DeletedEntry>,
+}
+
+impl<'de> Deserialize<'de> for MergeInput {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            limits_local: HistoryLimits,
+            limits_remote: HistoryLimits,
+            entries: Vec<EntryInput>,
+            deleted_local: Vec<DeletedEntry>,
+            deleted_remote: Vec<DeletedEntry>,
+        }
+
+        let raw: Raw = deserialize_object_only(deserializer)?;
+        Ok(Self {
+            limits_local: raw.limits_local,
+            limits_remote: raw.limits_remote,
+            entries: raw.entries,
+            deleted_local: raw.deleted_local,
+            deleted_remote: raw.deleted_remote,
+        })
+    }
 }
 
 /// One revision emitted in a merged entry plan.
@@ -490,7 +633,7 @@ pub struct MergedEntryOutcome {
     pub losing_edit_trimmed: bool,
 }
 
-/// Whether one side's live entry state changed during a merge.
+/// Whether one side's entry or tombstone state changed during a merge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SideChange {
     /// The side already matched the merged result.
@@ -543,17 +686,108 @@ impl MergeChanges {
     }
 }
 
-/// Output of the Step 6 live winner-and-history merge planner.
+/// Full output of the `merge.plan` (rules v1) merge planner, including surviving tombstones.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LiveMergeOutput {
+pub struct MergeOutput {
     /// Resolved more-generous limits that hosts must adopt.
     pub effective_limits: HistoryLimits,
     /// Merged live entries sorted ascending by [`EntryId`].
     pub entries: Vec<MergedEntry>,
-    /// Which sides changed relative to their input revisions.
+    /// Surviving deletion tombstones sorted ascending by [`EntryId`].
+    pub deleted: Vec<DeletedEntry>,
+    /// Which sides changed relative to their input revisions and tombstones.
     pub changes: MergeChanges,
     /// Count of entries where a distinct losing current edit was dropped by history limits.
     pub losing_edits_trimmed: u64,
+}
+
+impl Serialize for MergeOutput {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        #[derive(Serialize)]
+        struct WireMergeOutput<'a> {
+            effective_limits: HistoryLimits,
+            entries: &'a [MergedEntry],
+            deleted: &'a [DeletedEntry],
+            local_changed: bool,
+            remote_changed: bool,
+            losing_edits_trimmed: u64,
+        }
+
+        let wire = WireMergeOutput {
+            effective_limits: self.effective_limits,
+            entries: &self.entries,
+            deleted: &self.deleted,
+            local_changed: self.changes.local_changed(),
+            remote_changed: self.changes.remote_changed(),
+            losing_edits_trimmed: self.losing_edits_trimmed,
+        };
+        wire.serialize(serializer)
+    }
+}
+
+/// Three-state representation distinguishing an omitted JSON key from explicit `null` or a value.
+#[derive(Default)]
+enum NullableField<T> {
+    #[default]
+    Missing,
+    Null,
+    Value(T),
+}
+
+impl<T> NullableField<T> {
+    fn into_present<E: de::Error>(self, field_name: &'static str) -> Result<Option<T>, E> {
+        match self {
+            Self::Missing => Err(E::missing_field(field_name)),
+            Self::Null => Ok(None),
+            Self::Value(value) => Ok(Some(value)),
+        }
+    }
+}
+
+/// Deserialize an explicitly present nullable field (`null` -> `Null`, value -> `Value(v)`).
+/// Paired with `#[serde(default)]`, an omitted JSON key stays `Missing` and is rejected.
+fn deserialize_present_nullable<'de, D, T>(deserializer: D) -> Result<NullableField<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(match Option::<T>::deserialize(deserializer)? {
+        Some(value) => NullableField::Value(value),
+        None => NullableField::Null,
+    })
+}
+
+/// Deserialize `T` strictly from a JSON object (`{...}`), rejecting serde's default positional
+/// array (`[...]`) struct representation.
+fn deserialize_object_only<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct ObjectOnlyVisitor<T>(PhantomData<T>);
+
+    impl<'de, T> Visitor<'de> for ObjectOnlyVisitor<T>
+    where
+        T: Deserialize<'de>,
+    {
+        type Value = T;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a JSON object")
+        }
+
+        fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
+        where
+            A: MapAccess<'de>,
+        {
+            T::deserialize(de::value::MapAccessDeserializer::new(map))
+        }
+    }
+
+    deserializer.deserialize_map(ObjectOnlyVisitor(PhantomData))
 }
 
 fn parse_lowercase_hex<const N: usize>(raw: &str) -> Option<[u8; N]> {
