@@ -1,0 +1,215 @@
+{
+  "id": "02_valid_server_messages",
+  "description": "Valid kpwm-sync-v1 Protobuf server response and push event frames covering every variant.",
+  "protocol": "kpwm-sync-v1",
+  "kind": "valid_server_messages",
+  "vectors": [
+    {
+      "id": "hello_ok_with_features",
+      "description": "Successful handshake response advertising features and 64 MiB vault limit.",
+      "framed_hex": "000000420801123e080112156b656570617373776d2d73796e63642f302e312e3018808080202209737562736372696265220a61746f6d69632d70757422076261636b757073",
+      "payload_hex": "0801123e080112156b656570617373776d2d73796e63642f302e312e3018808080202209737562736372696265220a61746f6d69632d70757422076261636b757073",
+      "expected_kind": "hello_ok",
+      "expected_id": 1,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "hello_ok_empty_features_min_limit",
+      "description": "Handshake response with empty features list and minimum vault limit.",
+      "framed_hex": "000000130802120f0801120973796e636420312e30180c",
+      "payload_hex": "0802120f0801120973796e636420312e30180c",
+      "expected_kind": "hello_ok",
+      "expected_id": 2,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "pong_zero_id",
+      "description": "Successful ping response with explicit id 0 (optional uint64 encoded as 0800).",
+      "framed_hex": "0000000408001a00",
+      "payload_hex": "08001a00",
+      "expected_kind": "pong",
+      "expected_id": 0,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "pong_standard",
+      "description": "Successful ping response.",
+      "framed_hex": "0000000408031a00",
+      "payload_hex": "08031a00",
+      "expected_kind": "pong",
+      "expected_id": 3,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "pong_max_u64_id",
+      "description": "Successful ping response with full u64::MAX RequestId.",
+      "framed_hex": "0000000d08ffffffffffffffffff011a00",
+      "payload_hex": "08ffffffffffffffffff011a00",
+      "expected_kind": "pong",
+      "expected_id": 18446744073709551615,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "stat_ok_missing",
+      "description": "Stat response for a vault that does not yet exist (explicit empty VaultStat submessage).",
+      "framed_hex": "00000006080422020a00",
+      "payload_hex": "080422020a00",
+      "expected_kind": "stat_ok",
+      "expected_id": 4,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "stat_ok_present",
+      "description": "Stat response for an existing vault (also used for put and subscribe ok).",
+      "framed_hex": "000000330805222f0a2d080112200123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef18802020e0e7b6ca06",
+      "payload_hex": "0805222f0a2d080112200123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef18802020e0e7b6ca06",
+      "expected_kind": "stat_ok",
+      "expected_id": 5,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "unsubscribe_ok",
+      "description": "Successful unsubscribe response.",
+      "framed_hex": "0000000408062a00",
+      "payload_hex": "08062a00",
+      "expected_kind": "unsubscribe_ok",
+      "expected_id": 6,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "get_ok_min_size",
+      "description": "Successful get response at MIN_KDBX_BYTES (12).",
+      "framed_hex": "000000300807322c0a20aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa100c18c4e8b6ca06200c",
+      "payload_hex": "0807322c0a20aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa100c18c4e8b6ca06200c",
+      "expected_kind": "get_ok",
+      "expected_id": 7,
+      "expected_body_bytes": 12
+    },
+    {
+      "id": "get_ok_max_size",
+      "description": "Successful get response at MAX_VAULT_BYTES (67108864) with negative Unix mtime.",
+      "framed_hex": "0000003b080832370a20ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff1080808020189cffffffffffffffff012080808020",
+      "payload_hex": "080832370a20ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff1080808020189cffffffffffffffff012080808020",
+      "expected_kind": "get_ok",
+      "expected_id": 8,
+      "expected_body_bytes": 67108864
+    },
+    {
+      "id": "error_not_found_with_id",
+      "description": "Error response with request id and non-conflict code.",
+      "framed_hex": "0000001c08093a18080412147661756c7420646f6573206e6f74206578697374",
+      "payload_hex": "08093a18080412147661756c7420646f6573206e6f74206578697374",
+      "expected_kind": "error",
+      "expected_id": 9,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "error_bad_request_zero_id",
+      "description": "Error response with explicit request id 0.",
+      "framed_hex": "0000001708003a130801120f696e76616c69642072657175657374",
+      "payload_hex": "08003a130801120f696e76616c69642072657175657374",
+      "expected_kind": "error",
+      "expected_id": 0,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "error_bad_request_no_id",
+      "description": "Error response when client request id could not be decoded (id omitted).",
+      "framed_hex": "0000001e3a1c080112186d616c666f726d6564207265717565737420686561646572",
+      "payload_hex": "3a1c080112186d616c666f726d6564207265717565737420686561646572",
+      "expected_kind": "error",
+      "expected_id": null,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "error_unsupported_version",
+      "description": "Unsupported protocol version error response.",
+      "framed_hex": "00000024080a3a200802121c756e737570706f727465642070726f746f636f6c2076657273696f6e",
+      "payload_hex": "080a3a200802121c756e737570706f727465642070726f746f636f6c2076657273696f6e",
+      "expected_kind": "error",
+      "expected_id": 10,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "error_invalid_vault_name",
+      "description": "Invalid vault name error response.",
+      "framed_hex": "0000001a080b3a1608031212696e76616c6964207661756c74206e616d65",
+      "payload_hex": "080b3a1608031212696e76616c6964207661756c74206e616d65",
+      "expected_kind": "error",
+      "expected_id": 11,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "error_too_large",
+      "description": "Vault too large error response.",
+      "framed_hex": "00000020080c3a1c080512187661756c7420657863656564732073697a65206c696d6974",
+      "payload_hex": "080c3a1c080512187661756c7420657863656564732073697a65206c696d6974",
+      "expected_kind": "error",
+      "expected_id": 12,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "error_invalid_kdbx",
+      "description": "Invalid KDBX payload error response.",
+      "framed_hex": "0000001b080d3a1708061213696e76616c6964204b44425820686561646572",
+      "payload_hex": "080d3a1708061213696e76616c6964204b44425820686561646572",
+      "expected_kind": "error",
+      "expected_id": 13,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "error_internal_error",
+      "description": "Internal server error response.",
+      "framed_hex": "0000001d080e3a1908081215696e7465726e616c20736572766572206572726f72",
+      "payload_hex": "080e3a1908081215696e7465726e616c20736572766572206572726f72",
+      "expected_kind": "error",
+      "expected_id": 14,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "error_conflict_present",
+      "description": "Conflict error response carrying current existing vault metadata.",
+      "framed_hex": "0000004a080f3a46080712137661756c742068617368206d69736d617463681a2d08011220111111111111111111111111111111111111111111111111111111111111111118804020d4ebb6ca06",
+      "payload_hex": "080f3a46080712137661756c742068617368206d69736d617463681a2d08011220111111111111111111111111111111111111111111111111111111111111111118804020d4ebb6ca06",
+      "expected_kind": "error",
+      "expected_id": 15,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "error_conflict_missing",
+      "description": "Conflict error response when expected hash was provided for a missing vault.",
+      "framed_hex": "0000001e08103a1a080712147661756c7420646f6573206e6f742065786973741a00",
+      "payload_hex": "08103a1a080712147661756c7420646f6573206e6f742065786973741a00",
+      "expected_kind": "error",
+      "expected_id": 16,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "event_changed_present",
+      "description": "Unsolicited changed push event for an updated vault (id omitted).",
+      "framed_hex": "00000040423e0a0d706572736f6e616c2e6b646278122d08011220222222222222222222222222222222222222222222222222222222222222222218802020b8ecb6ca06",
+      "payload_hex": "423e0a0d706572736f6e616c2e6b646278122d08011220222222222222222222222222222222222222222222222222222222222222222218802020b8ecb6ca06",
+      "expected_kind": "changed",
+      "expected_id": null,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "event_changed_missing",
+      "description": "Unsolicited changed push event when a watched vault was removed (id omitted).",
+      "framed_hex": "0000001342110a0d706572736f6e616c2e6b6462781200",
+      "payload_hex": "42110a0d706572736f6e616c2e6b6462781200",
+      "expected_kind": "changed",
+      "expected_id": null,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "event_heartbeat",
+      "description": "Unsolicited heartbeat keepalive event (id omitted).",
+      "framed_hex": "000000024a00",
+      "payload_hex": "4a00",
+      "expected_kind": "heartbeat",
+      "expected_id": null,
+      "expected_body_bytes": null
+    }
+  ]
+}

@@ -8,7 +8,7 @@ no-default-features = false
 ignore = []
 
 [licenses]
-# Minimal GPL-3.0-compatible license allowlist for workspace and serde/serde_json transitive deps.
+# Minimal GPL-3.0-compatible license allowlist for workspace and serde/serde_json/prost transitive deps.
 allow = [
     "Apache-2.0",
     "GPL-3.0-only",
@@ -21,6 +21,12 @@ confidence-threshold = 0.8
 multiple-versions = "deny"
 wildcards = "deny"
 highlight = "all"
+skip = [
+    # Compile-time proc-macro dependency only (zero runtime footprint):
+    # prost-derive 0.14.6 depends on syn 2.x while serde_derive 1.0.230 depends on syn 3.x.
+    # Remove once prost-derive upgrades to syn 3.
+    { crate = "syn@2.0.119" },
+]
 
 [sources]
 unknown-registry = "deny"
