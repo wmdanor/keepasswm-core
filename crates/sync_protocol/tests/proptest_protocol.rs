@@ -277,10 +277,21 @@ mod tests {
 
     proptest! {
         #[test]
-        fn prop_frame_prefix_round_trips_and_rejects_out_of_range(len in 1_usize..=MAX_HEADER_BYTES) {
+        fn prop_frame_prefix_round_trips_and_rejects_out_of_range(
+            len in 1_usize..=MAX_HEADER_BYTES,
+            over in (MAX_HEADER_BYTES.saturating_add(1))..=1_000_000_usize,
+        ) {
             let prefix = encode_frame_prefix(len).unwrap();
             prop_assert_eq!(decode_frame_prefix(prefix), Ok(len));
             prop_assert_eq!(u32::from_be_bytes(prefix), u32::try_from(len).unwrap());
+
+            prop_assert_eq!(encode_frame_prefix(0), Err(ProtocolError::InvalidFraming));
+            prop_assert_eq!(decode_frame_prefix([0, 0, 0, 0]), Err(ProtocolError::InvalidFraming));
+            prop_assert_eq!(encode_frame_prefix(over), Err(ProtocolError::HeaderTooLarge));
+            prop_assert_eq!(
+                decode_frame_prefix(u32::try_from(over).unwrap().to_be_bytes()),
+                Err(ProtocolError::HeaderTooLarge)
+            );
         }
 
         #[test]

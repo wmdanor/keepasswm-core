@@ -889,7 +889,7 @@ def _check_valid_protobuf_frame(framed_hex: Any, payload_hex: Any, ctx: str) -> 
         )
     framed = _check_even_hex(framed_hex, f"{ctx}.framed_hex")
     expected_framed = struct.pack(">I", len(payload)) + payload
-    if framed != expected_framed:
+    if len(framed) != SYNC_PROTOCOL_FRAME_PREFIX_LEN + len(payload) or framed != expected_framed:
         raise ValidationError(
             f"{ctx}.framed_hex: must equal 4-byte big-endian length prefix + payload_hex"
         )
@@ -943,13 +943,31 @@ def _check_invalid_frame_input(vec: dict[str, Any], allowed_errors: frozenset[st
             )
 
 
+EXPECTED_SYNC_PROTOCOL_FILES = frozenset(
+    {
+        "01_valid_client_requests.json",
+        "02_valid_server_messages.json",
+        "03_invalid_vault_names.json",
+        "04_invalid_hashes.json",
+        "05_invalid_client_frames.json",
+        "06_invalid_server_frames.json",
+        "07_kdbx_headers.json",
+    }
+)
+
+
 def validate_sync_protocol_cases() -> tuple[int, int]:
     if not SYNC_PROTOCOL_CASES_DIR.is_dir():
         raise ValidationError(f"missing directory {SYNC_PROTOCOL_CASES_DIR}")
 
     json_files = sorted(SYNC_PROTOCOL_CASES_DIR.glob("*.json"))
-    if not json_files:
-        raise ValidationError(f"no JSON files found in {SYNC_PROTOCOL_CASES_DIR}")
+    actual_names = {p.name for p in json_files}
+    if actual_names != EXPECTED_SYNC_PROTOCOL_FILES:
+        missing = sorted(EXPECTED_SYNC_PROTOCOL_FILES - actual_names)
+        extra = sorted(actual_names - EXPECTED_SYNC_PROTOCOL_FILES)
+        raise ValidationError(
+            f"{SYNC_PROTOCOL_CASES_DIR}: fixture file mismatch (missing={missing}, extra={extra})"
+        )
 
     seen_case_ids: set[str] = set()
     total_vectors = 0

@@ -102,22 +102,20 @@ mod tests {
 
     #[test]
     fn protoc_compiles_canonical_proto_schema_cleanly() {
-        let descriptor_path =
-            std::env::temp_dir().join(format!("kpwm_sync_v1_descriptor_{}.pb", std::process::id()));
         let output = Command::new("protoc")
             .arg(format!("--proto_path={}", proto_dir().display()))
-            .arg(format!(
-                "--descriptor_set_out={}",
-                descriptor_path.display()
-            ))
+            .arg("--descriptor_set_out=/dev/stdout")
             .arg(proto_file())
             .output()
             .expect("protoc must be installed");
-        let _ = fs::remove_file(&descriptor_path);
         assert!(
             output.status.success(),
             "protoc failed to compile proto/sync_v1.proto: {}",
             String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            !output.stdout.is_empty(),
+            "protoc emitted empty FileDescriptorSet"
         );
     }
 

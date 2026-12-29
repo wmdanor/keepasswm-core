@@ -71,6 +71,7 @@ A vault filename identifying a single `.kdbx` file in the server's flat vault di
 - Pattern: `^[A-Za-z0-9][A-Za-z0-9._-]*\.kdbx$` (case-sensitive `.kdbx` suffix).
 - MUST NOT contain `".."` anywhere (e.g., `a..b.kdbx` and `a..kdbx` are rejected).
 - Because the first character MUST be `[A-Za-z0-9]` and only `[A-Za-z0-9._-]` are permitted, path separators (`/`, `\`), leading dots (`.backups/`, `.keepasswm-syncd.lock`, `.hidden.kdbx`), whitespace, NUL, control characters, and non-ASCII bytes are permanently unreachable.
+- **Cross-platform client note:** While Linux servers (`keepasswm-syncd`) safely store any valid `VaultName`, Windows clients MUST NOT materialize server-supplied `VaultName` strings directly as raw local filesystem paths without rejecting or remapping Windows reserved device stems (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`).
 
 ### 4.2 `VaultHash`
 - Exact 32 raw bytes (`[u8; 32]`) representing the SHA-256 digest of the **encrypted** `.kdbx` file bytes.
