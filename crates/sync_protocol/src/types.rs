@@ -1,11 +1,6 @@
 use std::collections::BTreeSet;
 use std::fmt::{self, Write as _};
 
-use serde::de::{self, Deserializer};
-use serde::ser::Serializer;
-use serde::{Deserialize, Serialize};
-
-use crate::codec::{JsonObject, NullableField, deserialize_present_nullable};
 use crate::error::{ErrorCode, ProtocolError};
 
 /// Wire protocol identifier (`kpwm-sync-v1`).
@@ -14,7 +9,10 @@ pub const PROTOCOL_NAME: &str = "kpwm-sync-v1";
 /// Supported `kpwm-sync-v1` protocol version integer.
 pub const PROTOCOL_VERSION: u32 = 1;
 
-/// Maximum wire length of any JSON header line in bytes, inclusive of the trailing `\n`.
+/// Fixed byte length of the unsigned big-endian 32-bit frame length prefix.
+pub const FRAME_PREFIX_LEN: usize = 4;
+
+/// Maximum wire length in bytes of any Protobuf frame header payload (excluding the 4-byte prefix).
 pub const MAX_HEADER_BYTES: usize = 16_384;
 
 /// Minimum accepted `.kdbx` binary body size (4-byte primary sig + 4-byte secondary sig + 4-byte version).
@@ -48,8 +46,7 @@ pub const KDBX_SECONDARY_SIGNATURE_V3_V4: [u8; 4] = [0x67, 0xFB, 0x4B, 0xB5];
 pub const KDBX_SECONDARY_SIGNATURE_V2: [u8; 4] = [0x66, 0xFB, 0x4B, 0xB5];
 
 /// Client-chosen unsigned 64-bit request correlation identifier echoed in responses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RequestId(u64);
 
 impl RequestId {
@@ -117,26 +114,7 @@ impl fmt::Display for VaultName {
     }
 }
 
-impl Serialize for VaultName {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(&self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for VaultName {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let raw = String::deserialize(deserializer)?;
-        Self::parse(&raw).map_err(|_| de::Error::custom("invalid vault name"))
-    }
-}
-
-/// Canonical 32-byte SHA-256 hash of an encrypted `.kdbx` file (`^[0-9a-f]{64}$` on the wire).
+/// Canonical 32-byte SHA-256 hash of an encrypted `.kdbx` file (raw 32 `bytes` on the Protobuf wire).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct VaultHash([u8; 32]);
 
@@ -145,6 +123,17 @@ impl VaultHash {
     #[must_use]
     pub const fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)
+    }
+
+    /// Validate and construct a [`VaultHash`] from a raw byte slice of exact length 32.
+    ///
+    /// # Errors
+    /// Returns [`ProtocolError::InvalidVaultHash`] if `bytes.len() != 32`.
+    pub fn from_slice(bytes: &[u8]) -> Result<Self, ProtocolError> {
+        let array: [u8; 32] = bytes
+            .try_into()
+            .map_err(|_| ProtocolError::InvalidVaultHash)?;
+        Ok(Self(array))
     }
 
     /// Parse a canonical 64-character lowercase ASCII hexadecimal SHA-256 hash.
@@ -192,25 +181,6 @@ impl fmt::Display for VaultHash {
     }
 }
 
-impl Serialize for VaultHash {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(&self.to_hex_string())
-    }
-}
-
-impl<'de> Deserialize<'de> for VaultHash {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let raw = String::deserialize(deserializer)?;
-        Self::parse_hex(&raw).map_err(|_| de::Error::custom("expected 64 lowercase hex characters"))
-    }
-}
-
 /// Validated binary vault body byte count constrained to `[MIN_KDBX_BYTES, MAX_VAULT_BYTES]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BodyBytes(u64);
@@ -244,34 +214,11 @@ impl BodyBytes {
     }
 }
 
-impl Serialize for BodyBytes {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_u64(self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for BodyBytes {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let raw = u64::deserialize(deserializer)?;
-        Self::new(raw).map_err(|_| de::Error::custom("body_bytes outside allowed range"))
-    }
-}
-
-/// Consistent vault presence and metadata snapshot carried in `stat`, `put`, `subscribe`,
-/// `conflict`, and `changed` frames.
+/// Consistent vault presence and metadata snapshot carried in `StatOk`, `Error` (`Conflict`),
+/// and `Changed` frames.
 ///
-/// The wire invariant (`exists == false => sha256 == null && size == 0 && mtime == 0`;
-/// `exists == true => sha256 != null`) is enforced by construction.
-///
-/// Untrusted wire frames must always be decoded through [`crate::parse_client_request_line`]
-/// or [`crate::parse_server_message_line`] so framing, duplicate-key, and float checks run
-/// before domain deserialization.
+/// The wire invariant (`exists == false => sha256.is_empty() && size == 0 && mtime == 0`;
+/// `exists == true => sha256.len() == 32`) is enforced by construction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VaultStat {
     /// Vault does not currently exist on the server.
@@ -288,10 +235,10 @@ pub enum VaultStat {
 }
 
 impl VaultStat {
-    /// Construct a [`VaultStat`] from raw wire components, enforcing the consistency invariant.
+    /// Construct a [`VaultStat`] from raw components, enforcing the consistency invariant.
     ///
     /// # Errors
-    /// Returns [`ProtocolError::InvalidVaultStat`] if `exists == false` has a non-null hash or
+    /// Returns [`ProtocolError::InvalidVaultStat`] if `exists == false` has a `Some` hash or
     /// non-zero size/mtime, or if `exists == true` lacks a `sha256` hash.
     pub const fn from_parts(
         exists: bool,
@@ -347,81 +294,36 @@ impl VaultStat {
     }
 }
 
-impl Serialize for VaultStat {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        #[derive(Serialize)]
-        struct WireVaultStat {
-            exists: bool,
-            sha256: Option<VaultHash>,
-            size: u64,
-            mtime: i64,
-        }
-
-        let wire = WireVaultStat {
-            exists: self.exists(),
-            sha256: self.sha256(),
-            size: self.size(),
-            mtime: self.mtime(),
-        };
-        wire.serialize(serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for VaultStat {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Raw {
-            exists: bool,
-            #[serde(default, deserialize_with = "deserialize_present_nullable")]
-            sha256: NullableField<VaultHash>,
-            size: u64,
-            mtime: i64,
-        }
-
-        let raw = JsonObject::<Raw>::deserialize(deserializer)?.into_inner();
-        let sha256 = raw.sha256.into_present("sha256")?;
-        Self::from_parts(raw.exists, sha256, raw.size, raw.mtime)
-            .map_err(|_| de::Error::custom("inconsistent vault stat metadata"))
-    }
-}
-
-/// Client-to-server request frame header (`kpwm-sync-v1`).
+/// Client-to-server request frame header (`kpwm-sync-v1`, `keepasswm.sync.v1.ClientFrame`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientRequest {
-    /// Protocol version handshake (`op: "hello"`).
+    /// Protocol version handshake (`HelloRequest`).
     Hello {
         /// Request correlation identifier.
         id: RequestId,
         /// Requested protocol version (server checks against [`PROTOCOL_VERSION`]).
         v: u32,
     },
-    /// Liveness check (`op: "ping"`).
+    /// Liveness check (`PingRequest`).
     Ping {
         /// Request correlation identifier.
         id: RequestId,
     },
-    /// Query current vault metadata without transferring ciphertext (`op: "stat"`).
+    /// Query current vault metadata without transferring ciphertext (`StatRequest`).
     Stat {
         /// Request correlation identifier.
         id: RequestId,
         /// Target vault filename.
         vault: VaultName,
     },
-    /// Download the latest encrypted `.kdbx` vault (`op: "get"`).
+    /// Download the latest encrypted `.kdbx` vault (`GetRequest`).
     Get {
         /// Request correlation identifier.
         id: RequestId,
         /// Target vault filename.
         vault: VaultName,
     },
-    /// Compare-and-swap vault upload (`op: "put"`), followed immediately by `body_bytes` raw bytes.
+    /// Compare-and-swap vault upload (`PutRequest`), followed immediately by `body_bytes` raw bytes.
     Put {
         /// Request correlation identifier.
         id: RequestId,
@@ -429,17 +331,17 @@ pub enum ClientRequest {
         vault: VaultName,
         /// Expected current ciphertext SHA-256 (`None` requires initial creation of a missing vault).
         expected_sha256: Option<VaultHash>,
-        /// Exact raw byte length of the encrypted `.kdbx` payload following the header line.
+        /// Exact raw byte length of the encrypted `.kdbx` payload following the header frame.
         body_bytes: BodyBytes,
     },
-    /// Subscribe this session to unsolicited `changed` push events for `vault` (`op: "subscribe"`).
+    /// Subscribe this session to unsolicited `Changed` push events for `vault` (`SubscribeRequest`).
     Subscribe {
         /// Request correlation identifier.
         id: RequestId,
         /// Target vault filename.
         vault: VaultName,
     },
-    /// Unsubscribe this session from push events for `vault` (`op: "unsubscribe"`).
+    /// Unsubscribe this session from push events for `vault` (`UnsubscribeRequest`).
     Unsubscribe {
         /// Request correlation identifier.
         id: RequestId,
@@ -478,10 +380,10 @@ impl ClientRequest {
     }
 }
 
-/// Server-to-client response or unsolicited push event header (`kpwm-sync-v1`).
+/// Server-to-client response or unsolicited push event header (`kpwm-sync-v1`, `keepasswm.sync.v1.ServerFrame`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServerMessage {
-    /// Successful handshake response (`ok: true, type: "hello"`).
+    /// Successful handshake response (`HelloOkResponse`).
     HelloOk {
         /// Echoed request correlation identifier.
         id: RequestId,
@@ -494,26 +396,26 @@ pub enum ServerMessage {
         /// Unique lowercase feature tags supported by this server (`0..=32` entries).
         features: Vec<String>,
     },
-    /// Successful ping response (`ok: true, type: "pong"`).
+    /// Successful ping response (`PongResponse`).
     Pong {
         /// Echoed request correlation identifier.
         id: RequestId,
     },
-    /// Successful `stat`, `put`, or `subscribe` response (`ok: true, type: "stat"`).
+    /// Successful `stat`, `put`, or `subscribe` response (`StatOkResponse`).
     StatOk {
         /// Echoed request correlation identifier.
         id: RequestId,
         /// Current vault presence and metadata.
         stat: VaultStat,
     },
-    /// Successful `unsubscribe` response (`ok: true, type: "unsubscribe"`).
+    /// Successful `unsubscribe` response (`UnsubscribeOkResponse`).
     UnsubscribeOk {
         /// Echoed request correlation identifier.
         id: RequestId,
     },
-    /// Successful `get` response (`ok: true, type: "get"`), followed by `body_bytes` raw bytes.
+    /// Successful `get` response (`GetOkResponse`), followed immediately by `body_bytes` raw bytes.
     ///
-    /// On the wire, both `"size"` and `"body_bytes"` are transmitted and required to be equal.
+    /// On the wire, both `size` and `body_bytes` are transmitted and required to be equal.
     GetOk {
         /// Echoed request correlation identifier.
         id: RequestId,
@@ -521,28 +423,28 @@ pub enum ServerMessage {
         sha256: VaultHash,
         /// Last modification time as whole UTC Unix epoch seconds.
         mtime: i64,
-        /// Exact raw byte length of the encrypted `.kdbx` payload (also emitted as `"size"`).
+        /// Exact raw byte length of the encrypted `.kdbx` payload (also emitted as `size`).
         body_bytes: BodyBytes,
     },
-    /// Error response (`ok: false`).
+    /// Error response (`ErrorResponse`).
     Error {
-        /// Echoed request correlation identifier (`None` when the request ID could not be parsed).
+        /// Echoed request correlation identifier (`None` when the request ID could not be decoded).
         id: Option<RequestId>,
-        /// Machine-readable `snake_case` error code.
+        /// Machine-readable error code.
         error: ErrorCode,
         /// Bounded printable ASCII static error description (`1..=256` bytes, no leading/trailing space).
         message: String,
         /// Winning server vault state; present if and only if `error == ErrorCode::Conflict`.
         current: Option<VaultStat>,
     },
-    /// Unsolicited push event notifying subscribed clients of a vault update (`event: "changed"`).
+    /// Unsolicited push event notifying subscribed clients of a vault update (`ChangedEvent`).
     Changed {
         /// Updated vault filename.
         vault: VaultName,
         /// New vault presence and metadata snapshot.
         stat: VaultStat,
     },
-    /// Unsolicited keepalive push event (`event: "heartbeat"`).
+    /// Unsolicited keepalive push event (`HeartbeatEvent`).
     Heartbeat,
 }
 

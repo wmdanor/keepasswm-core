@@ -5,9 +5,11 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use keepasswm_core_sync_protocol::{
-        ClientRequest, ProtocolError, ServerMessage, VaultHash, VaultName,
-        encode_client_request_line, encode_server_message_line, parse_client_request_line,
-        parse_server_message_line, validate_kdbx_header,
+        ClientRequest, MAX_HEADER_BYTES, ProtocolError, ServerMessage, VaultHash, VaultName,
+        decode_client_request, decode_client_request_payload, decode_server_message,
+        decode_server_message_payload, encode_client_request, encode_client_request_payload,
+        encode_frame_prefix, encode_server_message, encode_server_message_payload,
+        validate_kdbx_header,
     };
     use serde::Deserialize;
 
@@ -28,8 +30,8 @@ mod tests {
         id: String,
         #[serde(rename = "description")]
         _description: String,
-        wire_line: String,
-        canonical_line: String,
+        framed_hex: String,
+        payload_hex: String,
         expected_op: String,
         expected_id: u64,
         expected_body_bytes: Option<u64>,
@@ -41,8 +43,8 @@ mod tests {
         id: String,
         #[serde(rename = "description")]
         _description: String,
-        wire_line: String,
-        canonical_line: String,
+        framed_hex: String,
+        payload_hex: String,
         expected_kind: String,
         expected_id: Option<u64>,
         expected_body_bytes: Option<u64>,
@@ -59,21 +61,13 @@ mod tests {
 
     #[derive(Debug, Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct PaddedLine {
-        prefix: String,
-        suffix: String,
-        total_bytes: usize,
-    }
-
-    #[derive(Debug, Deserialize)]
-    #[serde(deny_unknown_fields)]
     struct InvalidFrameVector {
         id: String,
         #[serde(rename = "description")]
         _description: String,
-        wire_line: Option<String>,
-        wire_hex: Option<String>,
-        padded_line: Option<PaddedLine>,
+        framed_hex: Option<String>,
+        payload_hex: Option<String>,
+        oversized_payload_bytes: Option<usize>,
         expected_error: String,
     }
 
@@ -107,32 +101,6 @@ mod tests {
                 u8::from_str_radix(s, 16).unwrap()
             })
             .collect()
-    }
-
-    fn materialize_invalid_frame(vec: &InvalidFrameVector) -> Vec<u8> {
-        match (&vec.wire_line, &vec.wire_hex, &vec.padded_line) {
-            (Some(line), None, None) => line.as_bytes().to_vec(),
-            (None, Some(hex), None) => decode_hex(hex),
-            (None, None, Some(padded)) => {
-                let pad_len = padded
-                    .total_bytes
-                    .checked_sub(
-                        padded
-                            .prefix
-                            .len()
-                            .checked_add(padded.suffix.len())
-                            .unwrap(),
-                    )
-                    .unwrap();
-                let mut out = Vec::with_capacity(padded.total_bytes);
-                out.extend_from_slice(padded.prefix.as_bytes());
-                out.resize(out.len().checked_add(pad_len).unwrap(), b' ');
-                out.extend_from_slice(padded.suffix.as_bytes());
-                assert_eq!(out.len(), padded.total_bytes);
-                out
-            }
-            _ => panic!("vector {} must specify exactly one input form", vec.id),
-        }
     }
 
     fn client_op_name(req: &ClientRequest) -> &'static str {
@@ -190,7 +158,7 @@ mod tests {
     }
 
     #[test]
-    fn shared_valid_client_requests_parse_and_round_trip() {
+    fn shared_valid_client_requests_decode_and_round_trip() {
         let raw = fs::read_to_string(cases_dir().join("01_valid_client_requests.json")).unwrap();
         let case: CaseEnvelope<ValidClientVector> = serde_json::from_str(&raw).unwrap();
         assert_eq!(case.id, "01_valid_client_requests");
@@ -199,22 +167,29 @@ mod tests {
         assert!(!case.vectors.is_empty());
 
         for vec in &case.vectors {
-            let parsed = parse_client_request_line(vec.wire_line.as_bytes())
-                .unwrap_or_else(|err| panic!("vector {} failed to parse: {err}", vec.id));
+            let framed_bytes = decode_hex(&vec.framed_hex);
+            let payload_bytes = decode_hex(&vec.payload_hex);
+
+            let parsed_framed = decode_client_request(&framed_bytes)
+                .unwrap_or_else(|err| panic!("vector {} framed decode failed: {err}", vec.id));
+            let parsed_payload = decode_client_request_payload(&payload_bytes)
+                .unwrap_or_else(|err| panic!("vector {} payload decode failed: {err}", vec.id));
+            assert_eq!(parsed_framed, parsed_payload, "vector {} mismatch", vec.id);
+
             assert_eq!(
-                client_op_name(&parsed),
+                client_op_name(&parsed_framed),
                 vec.expected_op,
                 "vector {} op mismatch",
                 vec.id
             );
             assert_eq!(
-                parsed.id().get(),
+                parsed_framed.id().get(),
                 vec.expected_id,
                 "vector {} id mismatch",
                 vec.id
             );
             assert_eq!(
-                parsed
+                parsed_framed
                     .body_bytes()
                     .map(keepasswm_core_sync_protocol::BodyBytes::get),
                 vec.expected_body_bytes,
@@ -222,21 +197,24 @@ mod tests {
                 vec.id
             );
 
-            let encoded = encode_client_request_line(&parsed).unwrap();
+            let encoded_payload = encode_client_request_payload(&parsed_framed).unwrap();
             assert_eq!(
-                encoded,
-                vec.canonical_line.as_bytes(),
-                "vector {} canonical encoding mismatch",
+                encoded_payload, payload_bytes,
+                "vector {} canonical payload mismatch",
                 vec.id
             );
 
-            let reparsed = parse_client_request_line(&encoded).unwrap();
-            assert_eq!(reparsed, parsed, "vector {} round-trip mismatch", vec.id);
+            let encoded_framed = encode_client_request(&parsed_framed).unwrap();
+            assert_eq!(
+                encoded_framed, framed_bytes,
+                "vector {} canonical framed bytes mismatch",
+                vec.id
+            );
         }
     }
 
     #[test]
-    fn shared_valid_server_messages_parse_and_round_trip() {
+    fn shared_valid_server_messages_decode_and_round_trip() {
         let raw = fs::read_to_string(cases_dir().join("02_valid_server_messages.json")).unwrap();
         let case: CaseEnvelope<ValidServerVector> = serde_json::from_str(&raw).unwrap();
         assert_eq!(case.id, "02_valid_server_messages");
@@ -245,16 +223,23 @@ mod tests {
         assert!(!case.vectors.is_empty());
 
         for vec in &case.vectors {
-            let parsed = parse_server_message_line(vec.wire_line.as_bytes())
-                .unwrap_or_else(|err| panic!("vector {} failed to parse: {err}", vec.id));
+            let framed_bytes = decode_hex(&vec.framed_hex);
+            let payload_bytes = decode_hex(&vec.payload_hex);
+
+            let parsed_framed = decode_server_message(&framed_bytes)
+                .unwrap_or_else(|err| panic!("vector {} framed decode failed: {err}", vec.id));
+            let parsed_payload = decode_server_message_payload(&payload_bytes)
+                .unwrap_or_else(|err| panic!("vector {} payload decode failed: {err}", vec.id));
+            assert_eq!(parsed_framed, parsed_payload, "vector {} mismatch", vec.id);
+
             assert_eq!(
-                server_kind_name(&parsed),
+                server_kind_name(&parsed_framed),
                 vec.expected_kind,
                 "vector {} kind mismatch",
                 vec.id
             );
             assert_eq!(
-                parsed
+                parsed_framed
                     .id()
                     .map(keepasswm_core_sync_protocol::RequestId::get),
                 vec.expected_id,
@@ -262,7 +247,7 @@ mod tests {
                 vec.id
             );
             assert_eq!(
-                parsed
+                parsed_framed
                     .body_bytes()
                     .map(keepasswm_core_sync_protocol::BodyBytes::get),
                 vec.expected_body_bytes,
@@ -270,16 +255,19 @@ mod tests {
                 vec.id
             );
 
-            let encoded = encode_server_message_line(&parsed).unwrap();
+            let encoded_payload = encode_server_message_payload(&parsed_framed).unwrap();
             assert_eq!(
-                encoded,
-                vec.canonical_line.as_bytes(),
-                "vector {} canonical encoding mismatch",
+                encoded_payload, payload_bytes,
+                "vector {} canonical payload mismatch",
                 vec.id
             );
 
-            let reparsed = parse_server_message_line(&encoded).unwrap();
-            assert_eq!(reparsed, parsed, "vector {} round-trip mismatch", vec.id);
+            let encoded_framed = encode_server_message(&parsed_framed).unwrap();
+            assert_eq!(
+                encoded_framed, framed_bytes,
+                "vector {} canonical framed bytes mismatch",
+                vec.id
+            );
         }
     }
 
@@ -333,15 +321,53 @@ mod tests {
         assert!(!case.vectors.is_empty());
 
         for vec in &case.vectors {
-            let input = materialize_invalid_frame(vec);
-            let err = parse_client_request_line(&input)
-                .expect_err(&format!("vector {} unexpectedly parsed", vec.id));
-            assert_eq!(
-                err.as_str(),
-                vec.expected_error,
-                "vector {} wrong error variant: got {err:?}",
-                vec.id
-            );
+            match (
+                &vec.framed_hex,
+                &vec.payload_hex,
+                vec.oversized_payload_bytes,
+            ) {
+                (Some(framed_hex), None, None) => {
+                    let bytes = decode_hex(framed_hex);
+                    let err = decode_client_request(&bytes)
+                        .expect_err(&format!("vector {} unexpectedly decoded", vec.id));
+                    assert_eq!(
+                        err.as_str(),
+                        vec.expected_error,
+                        "vector {} wrong error variant: got {err:?}",
+                        vec.id
+                    );
+                }
+                (None, Some(payload_hex), None) => {
+                    let payload = decode_hex(payload_hex);
+                    let err = decode_client_request_payload(&payload)
+                        .expect_err(&format!("vector {} unexpectedly decoded", vec.id));
+                    assert_eq!(
+                        err.as_str(),
+                        vec.expected_error,
+                        "vector {} wrong error variant: got {err:?}",
+                        vec.id
+                    );
+                    if !payload.is_empty() && payload.len() <= MAX_HEADER_BYTES {
+                        let mut framed = encode_frame_prefix(payload.len()).unwrap().to_vec();
+                        framed.extend_from_slice(&payload);
+                        let framed_err = decode_client_request(&framed)
+                            .expect_err(&format!("framed vector {} unexpectedly decoded", vec.id));
+                        assert_eq!(framed_err, err, "framed vector {} error mismatch", vec.id);
+                    }
+                }
+                (None, None, Some(oversized_len)) => {
+                    let payload = vec![0x00_u8; oversized_len];
+                    let err = decode_client_request_payload(&payload)
+                        .expect_err(&format!("vector {} unexpectedly decoded", vec.id));
+                    assert_eq!(
+                        err.as_str(),
+                        vec.expected_error,
+                        "vector {} wrong error variant: got {err:?}",
+                        vec.id
+                    );
+                }
+                _ => panic!("vector {} must specify exactly one input form", vec.id),
+            }
         }
     }
 
@@ -355,15 +381,53 @@ mod tests {
         assert!(!case.vectors.is_empty());
 
         for vec in &case.vectors {
-            let input = materialize_invalid_frame(vec);
-            let err = parse_server_message_line(&input)
-                .expect_err(&format!("vector {} unexpectedly parsed", vec.id));
-            assert_eq!(
-                err.as_str(),
-                vec.expected_error,
-                "vector {} wrong error variant: got {err:?}",
-                vec.id
-            );
+            match (
+                &vec.framed_hex,
+                &vec.payload_hex,
+                vec.oversized_payload_bytes,
+            ) {
+                (Some(framed_hex), None, None) => {
+                    let bytes = decode_hex(framed_hex);
+                    let err = decode_server_message(&bytes)
+                        .expect_err(&format!("vector {} unexpectedly decoded", vec.id));
+                    assert_eq!(
+                        err.as_str(),
+                        vec.expected_error,
+                        "vector {} wrong error variant: got {err:?}",
+                        vec.id
+                    );
+                }
+                (None, Some(payload_hex), None) => {
+                    let payload = decode_hex(payload_hex);
+                    let err = decode_server_message_payload(&payload)
+                        .expect_err(&format!("vector {} unexpectedly decoded", vec.id));
+                    assert_eq!(
+                        err.as_str(),
+                        vec.expected_error,
+                        "vector {} wrong error variant: got {err:?}",
+                        vec.id
+                    );
+                    if !payload.is_empty() && payload.len() <= MAX_HEADER_BYTES {
+                        let mut framed = encode_frame_prefix(payload.len()).unwrap().to_vec();
+                        framed.extend_from_slice(&payload);
+                        let framed_err = decode_server_message(&framed)
+                            .expect_err(&format!("framed vector {} unexpectedly decoded", vec.id));
+                        assert_eq!(framed_err, err, "framed vector {} error mismatch", vec.id);
+                    }
+                }
+                (None, None, Some(oversized_len)) => {
+                    let payload = vec![0x00_u8; oversized_len];
+                    let err = decode_server_message_payload(&payload)
+                        .expect_err(&format!("vector {} unexpectedly decoded", vec.id));
+                    assert_eq!(
+                        err.as_str(),
+                        vec.expected_error,
+                        "vector {} wrong error variant: got {err:?}",
+                        vec.id
+                    );
+                }
+                _ => panic!("vector {} must specify exactly one input form", vec.id),
+            }
         }
     }
 

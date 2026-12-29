@@ -1,21 +1,69 @@
 #[cfg(test)]
 mod tests {
     use keepasswm_core_sync_protocol::{
-        BodyBytes, ClientRequest, ErrorCode, KDBX_PRIMARY_SIGNATURE, KDBX_SECONDARY_SIGNATURE_V2,
-        KDBX_SECONDARY_SIGNATURE_V3_V4, MAX_ERROR_MESSAGE_BYTES, MAX_FEATURE_NAME_BYTES,
-        MAX_FEATURES, MAX_HEADER_BYTES, MAX_SERVER_VERSION_BYTES, MAX_VAULT_BYTES,
-        MAX_VAULT_NAME_BYTES, MIN_KDBX_BYTES, PROTOCOL_NAME, PROTOCOL_VERSION, ProtocolError,
-        RequestId, ServerMessage, VaultHash, VaultName, VaultStat, encode_client_request_line,
-        encode_server_message_line, parse_client_request_line, parse_server_message_line,
-        validate_kdbx_header,
+        BodyBytes, ClientRequest, ErrorCode, FRAME_PREFIX_LEN, KDBX_PRIMARY_SIGNATURE,
+        KDBX_SECONDARY_SIGNATURE_V2, KDBX_SECONDARY_SIGNATURE_V3_V4, MAX_ERROR_MESSAGE_BYTES,
+        MAX_FEATURE_NAME_BYTES, MAX_FEATURES, MAX_HEADER_BYTES, MAX_SERVER_VERSION_BYTES,
+        MAX_VAULT_BYTES, MAX_VAULT_NAME_BYTES, MIN_KDBX_BYTES, PROTOCOL_NAME, PROTOCOL_VERSION,
+        ProtocolError, RequestId, ServerMessage, VaultHash, VaultName, VaultStat,
+        decode_client_request, decode_client_request_payload, decode_frame_prefix,
+        decode_server_message, decode_server_message_payload, encode_client_request,
+        encode_client_request_payload, encode_frame_prefix, encode_server_message,
+        encode_server_message_payload, validate_kdbx_header,
     };
 
     const HASH_A: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn encode_varint(mut value: usize, out: &mut Vec<u8>) {
+        loop {
+            let mut byte = u8::try_from(value & 0x7F).unwrap();
+            value >>= 7;
+            if value != 0 {
+                byte |= 0x80;
+            }
+            out.push(byte);
+            if value == 0 {
+                break;
+            }
+        }
+    }
+
+    fn pad_payload_with_unknown_field_to_exact_len(base: &[u8], target_len: usize) -> Vec<u8> {
+        // Unknown field 999, wire type 2 (length-delimited): tag = (999 << 3) | 2 = 7994 (2-byte varint).
+        let mut tag = Vec::new();
+        encode_varint((999 << 3) | 2, &mut tag);
+        // Compute data length such that base.len() + tag.len() + varint_len(data_len) + data_len == target_len.
+        let remaining = target_len
+            .checked_sub(base.len().checked_add(tag.len()).unwrap())
+            .unwrap();
+        let mut data_len = remaining.saturating_sub(2);
+        loop {
+            let mut len_bytes = Vec::new();
+            encode_varint(data_len, &mut len_bytes);
+            let total = base
+                .len()
+                .checked_add(tag.len())
+                .and_then(|n| n.checked_add(len_bytes.len()))
+                .and_then(|n| n.checked_add(data_len))
+                .unwrap();
+            if total == target_len {
+                let mut out = Vec::with_capacity(target_len);
+                out.extend_from_slice(base);
+                out.extend_from_slice(&tag);
+                out.extend_from_slice(&len_bytes);
+                out.resize(target_len, 0x41);
+                assert_eq!(out.len(), target_len);
+                return out;
+            }
+            data_len = data_len.checked_sub(1).unwrap();
+        }
+    }
 
     #[test]
     fn constants_have_exact_spec_values() {
         assert_eq!(PROTOCOL_NAME, "kpwm-sync-v1");
         assert_eq!(PROTOCOL_VERSION, 1);
+        assert_eq!(FRAME_PREFIX_LEN, 4);
         assert_eq!(MAX_HEADER_BYTES, 16_384);
         assert_eq!(MIN_KDBX_BYTES, 12);
         assert_eq!(MAX_VAULT_BYTES, 67_108_864);
@@ -30,19 +78,60 @@ mod tests {
     }
 
     #[test]
+    fn frame_prefix_boundaries_and_endianness() {
+        assert_eq!(encode_frame_prefix(0), Err(ProtocolError::InvalidFraming));
+        assert_eq!(encode_frame_prefix(1), Ok([0x00, 0x00, 0x00, 0x01]));
+        assert_eq!(encode_frame_prefix(0x0102), Ok([0x00, 0x00, 0x01, 0x02]));
+        assert_eq!(
+            encode_frame_prefix(MAX_HEADER_BYTES),
+            Ok([0x00, 0x00, 0x40, 0x00])
+        );
+        assert_eq!(
+            encode_frame_prefix(MAX_HEADER_BYTES + 1),
+            Err(ProtocolError::HeaderTooLarge)
+        );
+        assert_eq!(
+            encode_frame_prefix(usize::MAX),
+            Err(ProtocolError::HeaderTooLarge)
+        );
+
+        assert_eq!(
+            decode_frame_prefix([0x00, 0x00, 0x00, 0x00]),
+            Err(ProtocolError::InvalidFraming)
+        );
+        assert_eq!(decode_frame_prefix([0x00, 0x00, 0x00, 0x01]), Ok(1));
+        assert_eq!(decode_frame_prefix([0x00, 0x00, 0x01, 0x02]), Ok(0x0102));
+        assert_eq!(
+            decode_frame_prefix([0x00, 0x00, 0x40, 0x00]),
+            Ok(MAX_HEADER_BYTES)
+        );
+        assert_eq!(
+            decode_frame_prefix([0x00, 0x00, 0x40, 0x01]),
+            Err(ProtocolError::HeaderTooLarge)
+        );
+        assert_eq!(
+            decode_frame_prefix([0xFF, 0xFF, 0xFF, 0xFF]),
+            Err(ProtocolError::HeaderTooLarge)
+        );
+    }
+
+    #[test]
     fn request_id_display_and_u64_boundaries() {
         for raw in [0_u64, 1, 9_007_199_254_740_991, u64::MAX] {
             let id = RequestId::new(raw);
             assert_eq!(id.get(), raw);
             assert_eq!(id.to_string(), raw.to_string());
             let req = ClientRequest::Ping { id };
-            let wire = encode_client_request_line(&req).unwrap();
-            assert_eq!(parse_client_request_line(&wire).unwrap(), req);
+            let framed = encode_client_request(&req).unwrap();
+            assert_eq!(decode_client_request(&framed).unwrap(), req);
+            let payload = encode_client_request_payload(&req).unwrap();
+            assert_eq!(decode_client_request_payload(&payload).unwrap(), req);
+            assert_eq!(&framed[FRAME_PREFIX_LEN..], payload.as_slice());
         }
     }
 
     #[test]
-    fn vault_name_boundaries_accessors_display_and_serde() {
+    fn vault_name_boundaries_accessors_and_display() {
         let min_name = VaultName::parse("0.kdbx").unwrap();
         assert_eq!(min_name.as_str(), "0.kdbx");
         assert_eq!(min_name.to_string(), "0.kdbx");
@@ -58,18 +147,10 @@ mod tests {
             VaultName::parse(&over_max_raw),
             Err(ProtocolError::InvalidVaultName)
         );
-
-        let json = serde_json::to_string(&min_name).unwrap();
-        assert_eq!(json, r#""0.kdbx""#);
-        let de: VaultName = serde_json::from_str(&json).unwrap();
-        assert_eq!(de, min_name);
-
-        let bad_err = serde_json::from_str::<VaultName>(r#""../evil.kdbx""#).unwrap_err();
-        assert!(bad_err.to_string().contains("invalid vault name"));
     }
 
     #[test]
-    fn vault_hash_bytes_hex_display_and_serde() {
+    fn vault_hash_bytes_slice_hex_and_display() {
         let hash = VaultHash::parse_hex(HASH_A).unwrap();
         assert_eq!(hash.to_hex_string(), HASH_A);
         assert_eq!(hash.to_string(), HASH_A);
@@ -78,13 +159,23 @@ mod tests {
         assert_eq!(raw_bytes[1], 0x23);
         assert_eq!(raw_bytes[7], 0xEF);
         assert_eq!(VaultHash::from_bytes(raw_bytes), hash);
+        assert_eq!(VaultHash::from_slice(&raw_bytes), Ok(hash));
 
-        let json = serde_json::to_string(&hash).unwrap();
-        assert_eq!(json, format!(r#""{HASH_A}""#));
-        let de: VaultHash = serde_json::from_str(&json).unwrap();
-        assert_eq!(de, hash);
+        assert_eq!(
+            VaultHash::from_slice(&[]),
+            Err(ProtocolError::InvalidVaultHash)
+        );
+        assert_eq!(
+            VaultHash::from_slice(&raw_bytes[..31]),
+            Err(ProtocolError::InvalidVaultHash)
+        );
+        let mut long_bytes = raw_bytes.to_vec();
+        long_bytes.push(0);
+        assert_eq!(
+            VaultHash::from_slice(&long_bytes),
+            Err(ProtocolError::InvalidVaultHash)
+        );
 
-        assert!(serde_json::from_str::<VaultHash>(r#""abc""#).is_err());
         assert_eq!(
             VaultHash::parse_hex(
                 "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde:"
@@ -94,7 +185,7 @@ mod tests {
     }
 
     #[test]
-    fn body_bytes_boundaries_and_serde() {
+    fn body_bytes_boundaries() {
         assert_eq!(BodyBytes::MIN.get(), MIN_KDBX_BYTES);
         assert_eq!(BodyBytes::MAX.get(), MAX_VAULT_BYTES);
         assert_eq!(BodyBytes::new(0), Err(ProtocolError::BodyTooSmall));
@@ -108,18 +199,10 @@ mod tests {
             BodyBytes::new(MAX_VAULT_BYTES + 1),
             Err(ProtocolError::BodyTooLarge)
         );
-
-        assert_eq!(serde_json::to_string(&BodyBytes::MIN).unwrap(), "12");
-        assert_eq!(
-            serde_json::from_str::<BodyBytes>("67108864").unwrap(),
-            BodyBytes::MAX
-        );
-        assert!(serde_json::from_str::<BodyBytes>("11").is_err());
-        assert!(serde_json::from_str::<BodyBytes>("67108865").is_err());
     }
 
     #[test]
-    fn vault_stat_invariants_accessors_and_direct_serde() {
+    fn vault_stat_invariants_and_accessors() {
         let missing = VaultStat::from_parts(false, None, 0, 0).unwrap();
         assert_eq!(missing, VaultStat::Missing);
         assert!(!missing.exists());
@@ -134,7 +217,6 @@ mod tests {
         assert_eq!(present.size(), 4096);
         assert_eq!(present.mtime(), -42);
 
-        // Invariant violations
         assert_eq!(
             VaultStat::from_parts(false, Some(hash), 0, 0),
             Err(ProtocolError::InvalidVaultStat)
@@ -151,68 +233,110 @@ mod tests {
             VaultStat::from_parts(true, None, 100, 100),
             Err(ProtocolError::InvalidVaultStat)
         );
-
-        // Direct serde round-trip and rejection of positional arrays / missing keys / invariants
-        let missing_json = serde_json::to_string(&missing).unwrap();
-        assert_eq!(
-            missing_json,
-            r#"{"exists":false,"sha256":null,"size":0,"mtime":0}"#
-        );
-        assert_eq!(
-            serde_json::from_str::<VaultStat>(&missing_json).unwrap(),
-            missing
-        );
-        let present_json = serde_json::to_string(&present).unwrap();
-        assert_eq!(
-            serde_json::from_str::<VaultStat>(&present_json).unwrap(),
-            present
-        );
-        assert!(serde_json::from_str::<VaultStat>("[false,null,0,0]").is_err());
-        assert!(
-            serde_json::from_str::<VaultStat>(r#"{"exists":false,"size":0,"mtime":0}"#).is_err()
-        );
-        assert!(
-            serde_json::from_str::<VaultStat>(
-                r#"{"exists":true,"sha256":null,"size":10,"mtime":1}"#
-            )
-            .is_err()
-        );
     }
 
     #[test]
-    fn exact_max_header_bytes_boundary_succeeds_on_client_and_server() {
-        let client_prefix = r#"{"op":"ping","id":1"#;
-        let suffix = "}\n";
-        let pad_len = MAX_HEADER_BYTES
-            .checked_sub(client_prefix.len())
-            .and_then(|n| n.checked_sub(suffix.len()))
-            .unwrap();
-        let mut client_line = Vec::with_capacity(MAX_HEADER_BYTES);
-        client_line.extend_from_slice(client_prefix.as_bytes());
-        client_line.resize(client_line.len().checked_add(pad_len).unwrap(), b' ');
-        client_line.extend_from_slice(suffix.as_bytes());
-        assert_eq!(client_line.len(), MAX_HEADER_BYTES);
+    fn exact_max_header_bytes_boundary_succeeds_and_plus_one_fails() {
+        let ping_base = encode_client_request_payload(&ClientRequest::Ping {
+            id: RequestId::new(1),
+        })
+        .unwrap();
+        let client_exact =
+            pad_payload_with_unknown_field_to_exact_len(&ping_base, MAX_HEADER_BYTES);
+        assert_eq!(client_exact.len(), MAX_HEADER_BYTES);
         assert_eq!(
-            parse_client_request_line(&client_line),
+            decode_client_request_payload(&client_exact),
             Ok(ClientRequest::Ping {
                 id: RequestId::new(1)
             })
         );
-
-        let server_prefix = r#"{"event":"heartbeat""#;
-        let server_pad = MAX_HEADER_BYTES
-            .checked_sub(server_prefix.len())
-            .and_then(|n| n.checked_sub(suffix.len()))
-            .unwrap();
-        let mut server_line = Vec::with_capacity(MAX_HEADER_BYTES);
-        server_line.extend_from_slice(server_prefix.as_bytes());
-        server_line.resize(server_line.len().checked_add(server_pad).unwrap(), b' ');
-        server_line.extend_from_slice(suffix.as_bytes());
-        assert_eq!(server_line.len(), MAX_HEADER_BYTES);
+        let mut client_framed = encode_frame_prefix(MAX_HEADER_BYTES).unwrap().to_vec();
+        client_framed.extend_from_slice(&client_exact);
         assert_eq!(
-            parse_server_message_line(&server_line),
+            decode_client_request(&client_framed),
+            Ok(ClientRequest::Ping {
+                id: RequestId::new(1)
+            })
+        );
+        let client_over =
+            pad_payload_with_unknown_field_to_exact_len(&ping_base, MAX_HEADER_BYTES + 1);
+        assert_eq!(
+            decode_client_request_payload(&client_over),
+            Err(ProtocolError::HeaderTooLarge)
+        );
+
+        let hb_base = encode_server_message_payload(&ServerMessage::Heartbeat).unwrap();
+        let server_exact = pad_payload_with_unknown_field_to_exact_len(&hb_base, MAX_HEADER_BYTES);
+        assert_eq!(server_exact.len(), MAX_HEADER_BYTES);
+        assert_eq!(
+            decode_server_message_payload(&server_exact),
             Ok(ServerMessage::Heartbeat)
         );
+        let mut server_framed = encode_frame_prefix(MAX_HEADER_BYTES).unwrap().to_vec();
+        server_framed.extend_from_slice(&server_exact);
+        assert_eq!(
+            decode_server_message(&server_framed),
+            Ok(ServerMessage::Heartbeat)
+        );
+        let server_over =
+            pad_payload_with_unknown_field_to_exact_len(&hb_base, MAX_HEADER_BYTES + 1);
+        assert_eq!(
+            decode_server_message_payload(&server_over),
+            Err(ProtocolError::HeaderTooLarge)
+        );
+    }
+
+    #[test]
+    fn client_request_accessors_and_round_trips_cover_all_variants() {
+        let vault = VaultName::parse("personal.kdbx").unwrap();
+        let hash = VaultHash::parse_hex(HASH_A).unwrap();
+        let all = [
+            ClientRequest::Hello {
+                id: RequestId::new(1),
+                v: 1,
+            },
+            ClientRequest::Ping {
+                id: RequestId::new(2),
+            },
+            ClientRequest::Stat {
+                id: RequestId::new(3),
+                vault: vault.clone(),
+            },
+            ClientRequest::Get {
+                id: RequestId::new(4),
+                vault: vault.clone(),
+            },
+            ClientRequest::Put {
+                id: RequestId::new(5),
+                vault: vault.clone(),
+                expected_sha256: None,
+                body_bytes: BodyBytes::MIN,
+            },
+            ClientRequest::Put {
+                id: RequestId::new(6),
+                vault: vault.clone(),
+                expected_sha256: Some(hash),
+                body_bytes: BodyBytes::MAX,
+            },
+            ClientRequest::Subscribe {
+                id: RequestId::new(7),
+                vault: vault.clone(),
+            },
+            ClientRequest::Unsubscribe {
+                id: RequestId::new(8),
+                vault,
+            },
+        ];
+
+        for req in &all {
+            let framed = encode_client_request(req).unwrap();
+            let payload = encode_client_request_payload(req).unwrap();
+            assert_eq!(&framed[FRAME_PREFIX_LEN..], payload.as_slice());
+            let decoded = decode_client_request(&framed).unwrap();
+            assert_eq!(&decoded, req);
+            assert_eq!(decoded.id(), req.id());
+            assert_eq!(decoded.body_bytes(), req.body_bytes());
+        }
     }
 
     #[test]
@@ -229,8 +353,8 @@ mod tests {
         assert_eq!(hello_ok.id(), Some(RequestId::new(1)));
         assert_eq!(hello_ok.body_bytes(), None);
         assert!(!hello_ok.is_event());
-        let wire = encode_server_message_line(&hello_ok).unwrap();
-        assert_eq!(parse_server_message_line(&wire).unwrap(), hello_ok);
+        let wire = encode_server_message(&hello_ok).unwrap();
+        assert_eq!(decode_server_message(&wire).unwrap(), hello_ok);
 
         let bad_v = ServerMessage::HelloOk {
             id: RequestId::new(1),
@@ -240,7 +364,7 @@ mod tests {
             features: vec![],
         };
         assert_eq!(
-            encode_server_message_line(&bad_v),
+            encode_server_message(&bad_v),
             Err(ProtocolError::UnsupportedVersion)
         );
 
@@ -261,7 +385,7 @@ mod tests {
                 features: vec![],
             };
             assert_eq!(
-                encode_server_message_line(&msg),
+                encode_server_message(&msg),
                 Err(ProtocolError::InvalidServerVersion)
             );
         }
@@ -273,8 +397,8 @@ mod tests {
             max_vault_bytes: BodyBytes::MIN,
             features: vec!["0_a-b.c".to_owned()],
         };
-        let ok_wire = encode_server_message_line(&ok_ver).unwrap();
-        assert_eq!(parse_server_message_line(&ok_wire).unwrap(), ok_ver);
+        let ok_wire = encode_server_message(&ok_ver).unwrap();
+        assert_eq!(decode_server_message(&ok_wire).unwrap(), ok_ver);
 
         let too_many_features: Vec<String> = (0..=MAX_FEATURES).map(|i| format!("f{i}")).collect();
         for bad_features in [
@@ -296,17 +420,14 @@ mod tests {
                 features: bad_features,
             };
             assert_eq!(
-                encode_server_message_line(&msg),
+                encode_server_message(&msg),
                 Err(ProtocolError::InvalidFeatureList)
             );
         }
     }
 
     #[test]
-    fn server_error_and_accessors_validate_invariants() {
-        let hash = VaultHash::parse_hex(HASH_A).unwrap();
-        let vault = VaultName::parse("personal.kdbx").unwrap();
-
+    fn server_error_validates_invariants() {
         let max_err_msg = ServerMessage::Error {
             id: Some(RequestId::new(2)),
             error: ErrorCode::BadRequest,
@@ -316,8 +437,8 @@ mod tests {
         assert_eq!(max_err_msg.id(), Some(RequestId::new(2)));
         assert_eq!(max_err_msg.body_bytes(), None);
         assert!(!max_err_msg.is_event());
-        let err_wire = encode_server_message_line(&max_err_msg).unwrap();
-        assert_eq!(parse_server_message_line(&err_wire).unwrap(), max_err_msg);
+        let err_wire = encode_server_message(&max_err_msg).unwrap();
+        assert_eq!(decode_server_message(&err_wire).unwrap(), max_err_msg);
 
         for bad_msg in [
             String::new(),
@@ -339,13 +460,13 @@ mod tests {
                 current: None,
             };
             assert_eq!(
-                encode_server_message_line(&msg),
+                encode_server_message(&msg),
                 Err(ProtocolError::InvalidErrorMessage)
             );
         }
 
         assert_eq!(
-            encode_server_message_line(&ServerMessage::Error {
+            encode_server_message(&ServerMessage::Error {
                 id: Some(RequestId::new(3)),
                 error: ErrorCode::Conflict,
                 message: "conflict".to_owned(),
@@ -353,15 +474,39 @@ mod tests {
             }),
             Err(ProtocolError::InvalidErrorPayload)
         );
-        assert_eq!(
-            encode_server_message_line(&ServerMessage::Error {
+        for non_conflict in [
+            ErrorCode::BadRequest,
+            ErrorCode::UnsupportedVersion,
+            ErrorCode::InvalidVaultName,
+            ErrorCode::NotFound,
+            ErrorCode::TooLarge,
+            ErrorCode::InvalidKdbx,
+            ErrorCode::InternalError,
+        ] {
+            assert_eq!(
+                encode_server_message(&ServerMessage::Error {
+                    id: Some(RequestId::new(3)),
+                    error: non_conflict,
+                    message: "err".to_owned(),
+                    current: Some(VaultStat::Missing),
+                }),
+                Err(ProtocolError::InvalidErrorPayload)
+            );
+            let ok_err = ServerMessage::Error {
                 id: Some(RequestId::new(3)),
-                error: ErrorCode::NotFound,
-                message: "missing".to_owned(),
-                current: Some(VaultStat::Missing),
-            }),
-            Err(ProtocolError::InvalidErrorPayload)
-        );
+                error: non_conflict,
+                message: "err".to_owned(),
+                current: None,
+            };
+            let wire = encode_server_message(&ok_err).unwrap();
+            assert_eq!(decode_server_message(&wire).unwrap(), ok_err);
+        }
+    }
+
+    #[test]
+    fn server_message_accessors_and_round_trips() {
+        let hash = VaultHash::parse_hex(HASH_A).unwrap();
+        let vault = VaultName::parse("personal.kdbx").unwrap();
 
         let get_ok = ServerMessage::GetOk {
             id: RequestId::new(4),
@@ -372,6 +517,10 @@ mod tests {
         assert_eq!(get_ok.id(), Some(RequestId::new(4)));
         assert_eq!(get_ok.body_bytes(), Some(BodyBytes::MIN));
         assert!(!get_ok.is_event());
+        assert_eq!(
+            decode_server_message(&encode_server_message(&get_ok).unwrap()).unwrap(),
+            get_ok
+        );
 
         let pong = ServerMessage::Pong {
             id: RequestId::new(5),
@@ -379,6 +528,10 @@ mod tests {
         assert_eq!(pong.id(), Some(RequestId::new(5)));
         assert_eq!(pong.body_bytes(), None);
         assert!(!pong.is_event());
+        assert_eq!(
+            decode_server_message(&encode_server_message(&pong).unwrap()).unwrap(),
+            pong
+        );
 
         let stat_ok = ServerMessage::StatOk {
             id: RequestId::new(6),
@@ -387,6 +540,10 @@ mod tests {
         assert_eq!(stat_ok.id(), Some(RequestId::new(6)));
         assert_eq!(stat_ok.body_bytes(), None);
         assert!(!stat_ok.is_event());
+        assert_eq!(
+            decode_server_message(&encode_server_message(&stat_ok).unwrap()).unwrap(),
+            stat_ok
+        );
 
         let unsub_ok = ServerMessage::UnsubscribeOk {
             id: RequestId::new(7),
@@ -394,6 +551,10 @@ mod tests {
         assert_eq!(unsub_ok.id(), Some(RequestId::new(7)));
         assert_eq!(unsub_ok.body_bytes(), None);
         assert!(!unsub_ok.is_event());
+        assert_eq!(
+            decode_server_message(&encode_server_message(&unsub_ok).unwrap()).unwrap(),
+            unsub_ok
+        );
 
         let changed = ServerMessage::Changed {
             vault,
@@ -402,44 +563,45 @@ mod tests {
         assert_eq!(changed.id(), None);
         assert_eq!(changed.body_bytes(), None);
         assert!(changed.is_event());
+        assert_eq!(
+            decode_server_message(&encode_server_message(&changed).unwrap()).unwrap(),
+            changed
+        );
 
         assert_eq!(ServerMessage::Heartbeat.id(), None);
         assert_eq!(ServerMessage::Heartbeat.body_bytes(), None);
         assert!(ServerMessage::Heartbeat.is_event());
-    }
-
-    #[test]
-    fn server_error_rejects_null_current_on_conflict_and_non_conflict() {
-        let conflict_null =
-            b"{\"id\":1,\"ok\":false,\"error\":\"conflict\",\"message\":\"c\",\"current\":null}\n";
         assert_eq!(
-            parse_server_message_line(conflict_null),
-            Err(ProtocolError::InvalidErrorPayload)
-        );
-
-        let non_conflict_null =
-            b"{\"id\":1,\"ok\":false,\"error\":\"not_found\",\"message\":\"n\",\"current\":null}\n";
-        assert_eq!(
-            parse_server_message_line(non_conflict_null),
-            Err(ProtocolError::InvalidErrorPayload)
+            decode_server_message(&encode_server_message(&ServerMessage::Heartbeat).unwrap())
+                .unwrap(),
+            ServerMessage::Heartbeat
         );
     }
 
     #[test]
-    fn error_codes_format_as_canonical_snake_case() {
+    fn error_codes_format_and_map_proto_i32_bijectively() {
         let all_error_codes = [
-            (ErrorCode::BadRequest, "bad_request"),
-            (ErrorCode::UnsupportedVersion, "unsupported_version"),
-            (ErrorCode::InvalidVaultName, "invalid_vault_name"),
-            (ErrorCode::NotFound, "not_found"),
-            (ErrorCode::TooLarge, "too_large"),
-            (ErrorCode::InvalidKdbx, "invalid_kdbx"),
-            (ErrorCode::Conflict, "conflict"),
-            (ErrorCode::InternalError, "internal_error"),
+            (ErrorCode::BadRequest, "bad_request", 1),
+            (ErrorCode::UnsupportedVersion, "unsupported_version", 2),
+            (ErrorCode::InvalidVaultName, "invalid_vault_name", 3),
+            (ErrorCode::NotFound, "not_found", 4),
+            (ErrorCode::TooLarge, "too_large", 5),
+            (ErrorCode::InvalidKdbx, "invalid_kdbx", 6),
+            (ErrorCode::Conflict, "conflict", 7),
+            (ErrorCode::InternalError, "internal_error", 8),
         ];
-        for (code, expected) in all_error_codes {
-            assert_eq!(code.as_str(), expected);
-            assert_eq!(code.to_string(), expected);
+        for (code, expected_str, expected_wire) in all_error_codes {
+            assert_eq!(code.as_str(), expected_str);
+            assert_eq!(code.to_string(), expected_str);
+            assert_eq!(code.to_proto_i32(), expected_wire);
+            assert_eq!(ErrorCode::from_proto_i32(expected_wire), Ok(code));
+        }
+
+        for invalid in [i32::MIN, -1, 0, 9, 100, i32::MAX] {
+            assert_eq!(
+                ErrorCode::from_proto_i32(invalid),
+                Err(ProtocolError::InvalidErrorCode)
+            );
         }
     }
 
@@ -455,18 +617,8 @@ mod tests {
             ErrorCode::BadRequest,
         ),
         (
-            ProtocolError::InvalidUtf8,
-            "invalid_utf8",
-            ErrorCode::BadRequest,
-        ),
-        (
-            ProtocolError::DuplicateKey,
-            "duplicate_key",
-            ErrorCode::BadRequest,
-        ),
-        (
-            ProtocolError::InvalidJson,
-            "invalid_json",
+            ProtocolError::InvalidProtobuf,
+            "invalid_protobuf",
             ErrorCode::BadRequest,
         ),
         (
@@ -477,6 +629,16 @@ mod tests {
         (
             ProtocolError::UnknownMessageKind,
             "unknown_message_kind",
+            ErrorCode::BadRequest,
+        ),
+        (
+            ProtocolError::InvalidResponseId,
+            "invalid_response_id",
+            ErrorCode::BadRequest,
+        ),
+        (
+            ProtocolError::InvalidErrorCode,
+            "invalid_error_code",
             ErrorCode::BadRequest,
         ),
         (
@@ -570,68 +732,6 @@ mod tests {
         assert_eq!(
             validate_kdbx_header(&valid_v4[..11]),
             Err(ProtocolError::InvalidKdbxHeader)
-        );
-    }
-
-    #[test]
-    fn client_request_rejects_invalid_vault_across_all_vault_ops() {
-        for op in ["stat", "get", "subscribe", "unsubscribe"] {
-            let line = format!("{{\"op\":\"{op}\",\"id\":1,\"vault\":\"../secret.kdbx\"}}\n");
-            assert_eq!(
-                parse_client_request_line(line.as_bytes()),
-                Err(ProtocolError::InvalidVaultName),
-                "op {op} should reject traversal vault name"
-            );
-        }
-    }
-
-    #[test]
-    fn server_get_ok_and_stat_reject_invalid_hashes() {
-        let bad_get = b"{\"id\":1,\"ok\":true,\"type\":\"get\",\"sha256\":\"BAD\",\"size\":12,\"mtime\":0,\"body_bytes\":12}\n";
-        assert_eq!(
-            parse_server_message_line(bad_get),
-            Err(ProtocolError::InvalidVaultHash)
-        );
-
-        let bad_stat = b"{\"id\":1,\"ok\":true,\"type\":\"stat\",\"stat\":{\"exists\":true,\"sha256\":\"BAD\",\"size\":12,\"mtime\":0}}\n";
-        assert_eq!(
-            parse_server_message_line(bad_stat),
-            Err(ProtocolError::InvalidVaultHash)
-        );
-    }
-
-    #[test]
-    fn client_and_server_reject_all_control_bytes_boundary() {
-        for byte in 0x00_u8..=0x1F_u8 {
-            let mut client_line = b"{\"op\":\"ping\",\"id\":1}".to_vec();
-            client_line.push(byte);
-            client_line.push(b'\n');
-            assert_eq!(
-                parse_client_request_line(&client_line),
-                Err(ProtocolError::InvalidFraming),
-                "client control byte 0x{byte:02x} must be rejected"
-            );
-
-            let mut server_line = b"{\"event\":\"heartbeat\"}".to_vec();
-            server_line.push(byte);
-            server_line.push(b'\n');
-            assert_eq!(
-                parse_server_message_line(&server_line),
-                Err(ProtocolError::InvalidFraming),
-                "server control byte 0x{byte:02x} must be rejected"
-            );
-        }
-        // Space 0x20 IS allowed as JSON whitespace
-        assert!(parse_client_request_line(b"{\"op\":\"ping\",\"id\":1} \n").is_ok());
-        assert!(parse_server_message_line(b"{\"event\":\"heartbeat\"} \n").is_ok());
-        // DEL 0x7F is rejected
-        assert_eq!(
-            parse_client_request_line(b"{\"op\":\"ping\",\"id\":1}\x7f\n"),
-            Err(ProtocolError::InvalidFraming)
-        );
-        assert_eq!(
-            parse_server_message_line(b"{\"event\":\"heartbeat\"}\x7f\n"),
-            Err(ProtocolError::InvalidFraming)
         );
     }
 }

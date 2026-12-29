@@ -6,8 +6,8 @@ Validates:
   canonical UUID/digest/timestamp/size formats, source reference integrity,
   structural invariants, and kpwm-entry-digest-v1 / kpwm-entry-size-v1 consistency.
 - cases/sync-protocol/*.json: JSON syntax (rejecting duplicate keys), exact fixture
-  schemas, allowed operation/kind/error labels, hex/padded-line fixture integrity, and
-  unique vector IDs.
+  schemas, allowed operation/kind/error labels, canonical Protobuf hex/length-prefix
+  fixture integrity, and unique vector IDs.
 
 Contains NO merge or protocol runtime implementation logic.
 """
@@ -31,6 +31,7 @@ HEX32_RE = re.compile(r"\A[0-9a-f]{32}\Z")
 HEX64_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 EVEN_HEX_RE = re.compile(r"\A(?:[0-9a-f]{2})*\Z")
 
+SYNC_PROTOCOL_FRAME_PREFIX_LEN = 4
 SYNC_PROTOCOL_MAX_HEADER_BYTES = 16_384
 SYNC_PROTOCOL_MIN_KDBX_BYTES = 12
 SYNC_PROTOCOL_MAX_VAULT_BYTES = 67_108_864
@@ -38,13 +39,15 @@ SYNC_PROTOCOL_OPS = frozenset({"hello", "ping", "stat", "get", "put", "subscribe
 SYNC_PROTOCOL_SERVER_KINDS = frozenset(
     {"hello_ok", "pong", "stat_ok", "unsubscribe_ok", "get_ok", "error", "changed", "heartbeat"}
 )
+SYNC_PROTOCOL_SERVER_ID_REQUIRED_KINDS = frozenset(
+    {"hello_ok", "pong", "stat_ok", "unsubscribe_ok", "get_ok"}
+)
+SYNC_PROTOCOL_SERVER_EVENT_KINDS = frozenset({"changed", "heartbeat"})
 SYNC_PROTOCOL_CLIENT_ERRORS = frozenset(
     {
         "header_too_large",
         "invalid_framing",
-        "invalid_utf8",
-        "duplicate_key",
-        "invalid_json",
+        "invalid_protobuf",
         "unknown_operation",
         "invalid_vault_name",
         "invalid_vault_hash",
@@ -56,10 +59,10 @@ SYNC_PROTOCOL_SERVER_ERRORS = frozenset(
     {
         "header_too_large",
         "invalid_framing",
-        "invalid_utf8",
-        "duplicate_key",
-        "invalid_json",
+        "invalid_protobuf",
         "unknown_message_kind",
+        "invalid_response_id",
+        "invalid_error_code",
         "unsupported_version",
         "invalid_vault_name",
         "invalid_vault_hash",
@@ -872,42 +875,25 @@ def _check_non_empty_str(value: Any, ctx: str) -> str:
     return value
 
 
-def _check_valid_wire_line(value: Any, ctx: str) -> dict[str, Any]:
-    if not isinstance(value, str) or not value.endswith("\n"):
-        raise ValidationError(f"{ctx}: must be a string terminated by '\\n'")
-    raw = value.encode("utf-8")
-    if len(raw) > SYNC_PROTOCOL_MAX_HEADER_BYTES:
-        raise ValidationError(f"{ctx}: exceeds {SYNC_PROTOCOL_MAX_HEADER_BYTES} bytes")
-    payload = raw[:-1]
-    if not payload or any(b < 0x20 or b == 0x7F for b in payload):
-        raise ValidationError(f"{ctx}: payload must be non-empty without ASCII control bytes")
+def _check_even_hex(value: Any, ctx: str) -> bytes:
+    if not isinstance(value, str) or not EVEN_HEX_RE.match(value):
+        raise ValidationError(f"{ctx}: must be even-length lowercase hex")
+    return bytes.fromhex(value)
 
-    def no_dup_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-        obj: dict[str, Any] = {}
-        for k, v in pairs:
-            if k in obj:
-                raise ValidationError(f"{ctx}: duplicate JSON key {k!r}")
-            obj[k] = v
-        return obj
 
-    def reject_float(token: str) -> Any:
-        raise ValidationError(f"{ctx}: floating-point JSON number {token!r} is forbidden")
-
-    def reject_constant(token: str) -> Any:
-        raise ValidationError(f"{ctx}: non-standard JSON constant {token!r} is forbidden")
-
-    try:
-        parsed = json.loads(
-            payload.decode("utf-8"),
-            object_pairs_hook=no_dup_pairs,
-            parse_float=reject_float,
-            parse_constant=reject_constant,
+def _check_valid_protobuf_frame(framed_hex: Any, payload_hex: Any, ctx: str) -> bytes:
+    payload = _check_even_hex(payload_hex, f"{ctx}.payload_hex")
+    if not payload or len(payload) > SYNC_PROTOCOL_MAX_HEADER_BYTES:
+        raise ValidationError(
+            f"{ctx}.payload_hex: byte length {len(payload)} outside [1, {SYNC_PROTOCOL_MAX_HEADER_BYTES}]"
         )
-    except json.JSONDecodeError as exc:
-        raise ValidationError(f"{ctx}: invalid JSON: {exc}") from exc
-    if not isinstance(parsed, dict):
-        raise ValidationError(f"{ctx}: must be a JSON object")
-    return parsed
+    framed = _check_even_hex(framed_hex, f"{ctx}.framed_hex")
+    expected_framed = struct.pack(">I", len(payload)) + payload
+    if framed != expected_framed:
+        raise ValidationError(
+            f"{ctx}.framed_hex: must equal 4-byte big-endian length prefix + payload_hex"
+        )
+    return payload
 
 
 def _check_optional_u64(value: Any, ctx: str) -> int | None:
@@ -933,9 +919,11 @@ def _check_optional_body_bytes(value: Any, ctx: str) -> int | None:
 
 
 def _check_invalid_frame_input(vec: dict[str, Any], allowed_errors: frozenset[str], ctx: str) -> None:
-    input_keys = [k for k in ("wire_line", "wire_hex", "padded_line") if k in vec]
+    input_keys = [k for k in ("framed_hex", "payload_hex", "oversized_payload_bytes") if k in vec]
     if len(input_keys) != 1:
-        raise ValidationError(f"{ctx}: must contain exactly one of wire_line, wire_hex, padded_line")
+        raise ValidationError(
+            f"{ctx}: must contain exactly one of framed_hex, payload_hex, oversized_payload_bytes"
+        )
     expected_keys = {"id", "description", "expected_error", input_keys[0]}
     _require_exact_keys(vec, expected_keys, ctx)
 
@@ -943,50 +931,16 @@ def _check_invalid_frame_input(vec: dict[str, Any], allowed_errors: frozenset[st
     if not isinstance(err, str) or err not in allowed_errors:
         raise ValidationError(f"{ctx}.expected_error: unrecognized error {err!r}")
 
-    if "wire_line" in vec:
-        if not isinstance(vec["wire_line"], str):
-            raise ValidationError(f"{ctx}.wire_line: must be string")
-    elif "wire_hex" in vec:
-        hx = vec["wire_hex"]
-        if not isinstance(hx, str) or not EVEN_HEX_RE.match(hx):
-            raise ValidationError(f"{ctx}.wire_hex: must be even-length lowercase hex")
+    if "framed_hex" in vec:
+        _check_even_hex(vec["framed_hex"], f"{ctx}.framed_hex")
+    elif "payload_hex" in vec:
+        _check_even_hex(vec["payload_hex"], f"{ctx}.payload_hex")
     else:
-        padded = vec["padded_line"]
-        if not isinstance(padded, dict):
-            raise ValidationError(f"{ctx}.padded_line: must be an object")
-        _require_exact_keys(padded, {"prefix", "suffix", "total_bytes"}, f"{ctx}.padded_line")
-        prefix = padded["prefix"]
-        suffix = padded["suffix"]
-        total = padded["total_bytes"]
-        if not isinstance(prefix, str) or not isinstance(suffix, str):
-            raise ValidationError(f"{ctx}.padded_line: prefix and suffix must be strings")
-        min_len = len(prefix.encode("utf-8")) + len(suffix.encode("utf-8"))
-        if not _is_int(total) or total < min_len or total > 65_536:
+        size = vec["oversized_payload_bytes"]
+        if not _is_int(size) or size <= SYNC_PROTOCOL_MAX_HEADER_BYTES or size > 65_536:
             raise ValidationError(
-                f"{ctx}.padded_line.total_bytes: must be int in [{min_len}, 65536]"
+                f"{ctx}.oversized_payload_bytes: must be int in [{SYNC_PROTOCOL_MAX_HEADER_BYTES + 1}, 65536]"
             )
-
-
-def _derive_server_kind(parsed: dict[str, Any], ctx: str) -> str:
-    if "event" in parsed:
-        event = parsed["event"]
-        if event in ("changed", "heartbeat"):
-            return event
-        raise ValidationError(f"{ctx}: unexpected server event {event!r}")
-    if parsed.get("ok") is False:
-        return "error"
-    if parsed.get("ok") is True:
-        resp_type = parsed.get("type")
-        kind_map = {
-            "hello": "hello_ok",
-            "pong": "pong",
-            "stat": "stat_ok",
-            "unsubscribe": "unsubscribe_ok",
-            "get": "get_ok",
-        }
-        if resp_type in kind_map:
-            return kind_map[resp_type]
-    raise ValidationError(f"{ctx}: cannot determine server message kind from wire object")
 
 
 def validate_sync_protocol_cases() -> tuple[int, int]:
@@ -1036,32 +990,26 @@ def validate_sync_protocol_cases() -> tuple[int, int]:
                     {
                         "id",
                         "description",
-                        "wire_line",
-                        "canonical_line",
+                        "framed_hex",
+                        "payload_hex",
                         "expected_op",
                         "expected_id",
                         "expected_body_bytes",
                     },
                     ctx,
                 )
-                wire_obj = _check_valid_wire_line(vec["wire_line"], f"{ctx}.wire_line")
-                canon_obj = _check_valid_wire_line(vec["canonical_line"], f"{ctx}.canonical_line")
-                if wire_obj != canon_obj:
-                    raise ValidationError(f"{ctx}: wire_line and canonical_line JSON objects differ")
-                if vec["expected_op"] not in SYNC_PROTOCOL_OPS:
-                    raise ValidationError(f"{ctx}.expected_op: invalid op {vec['expected_op']!r}")
+                _check_valid_protobuf_frame(vec["framed_hex"], vec["payload_hex"], ctx)
+                op = vec["expected_op"]
+                if op not in SYNC_PROTOCOL_OPS:
+                    raise ValidationError(f"{ctx}.expected_op: invalid op {op!r}")
                 if not _is_int(vec["expected_id"]) or vec["expected_id"] < 0 or vec["expected_id"] > U64_MAX:
                     raise ValidationError(f"{ctx}.expected_id: must be uint64")
                 exp_body = _check_optional_body_bytes(
                     vec["expected_body_bytes"], f"{ctx}.expected_body_bytes"
                 )
-                if wire_obj.get("op") != vec["expected_op"]:
-                    raise ValidationError(f"{ctx}: expected_op does not match wire_line.op")
-                if wire_obj.get("id") != vec["expected_id"]:
-                    raise ValidationError(f"{ctx}: expected_id does not match wire_line.id")
-                if wire_obj.get("body_bytes") != exp_body:
+                if (op == "put") != (exp_body is not None):
                     raise ValidationError(
-                        f"{ctx}: expected_body_bytes does not match wire_line.body_bytes"
+                        f"{ctx}: expected_body_bytes must be non-null iff expected_op == 'put'"
                     )
             elif kind == "valid_server_messages":
                 _require_exact_keys(
@@ -1069,33 +1017,35 @@ def validate_sync_protocol_cases() -> tuple[int, int]:
                     {
                         "id",
                         "description",
-                        "wire_line",
-                        "canonical_line",
+                        "framed_hex",
+                        "payload_hex",
                         "expected_kind",
                         "expected_id",
                         "expected_body_bytes",
                     },
                     ctx,
                 )
-                wire_obj = _check_valid_wire_line(vec["wire_line"], f"{ctx}.wire_line")
-                canon_obj = _check_valid_wire_line(vec["canonical_line"], f"{ctx}.canonical_line")
-                if wire_obj != canon_obj:
-                    raise ValidationError(f"{ctx}: wire_line and canonical_line JSON objects differ")
-                if vec["expected_kind"] not in SYNC_PROTOCOL_SERVER_KINDS:
+                _check_valid_protobuf_frame(vec["framed_hex"], vec["payload_hex"], ctx)
+                server_kind = vec["expected_kind"]
+                if server_kind not in SYNC_PROTOCOL_SERVER_KINDS:
                     raise ValidationError(
-                        f"{ctx}.expected_kind: invalid kind {vec['expected_kind']!r}"
+                        f"{ctx}.expected_kind: invalid kind {server_kind!r}"
                     )
                 exp_id = _check_optional_u64(vec["expected_id"], f"{ctx}.expected_id")
                 exp_body = _check_optional_body_bytes(
                     vec["expected_body_bytes"], f"{ctx}.expected_body_bytes"
                 )
-                if _derive_server_kind(wire_obj, f"{ctx}.wire_line") != vec["expected_kind"]:
-                    raise ValidationError(f"{ctx}: expected_kind does not match wire_line")
-                if wire_obj.get("id") != exp_id:
-                    raise ValidationError(f"{ctx}: expected_id does not match wire_line.id")
-                if wire_obj.get("body_bytes") != exp_body:
+                if server_kind in SYNC_PROTOCOL_SERVER_ID_REQUIRED_KINDS and exp_id is None:
                     raise ValidationError(
-                        f"{ctx}: expected_body_bytes does not match wire_line.body_bytes"
+                        f"{ctx}: expected_id must be non-null for server kind {server_kind!r}"
+                    )
+                if server_kind in SYNC_PROTOCOL_SERVER_EVENT_KINDS and exp_id is not None:
+                    raise ValidationError(
+                        f"{ctx}: expected_id must be null for event kind {server_kind!r}"
+                    )
+                if (server_kind == "get_ok") != (exp_body is not None):
+                    raise ValidationError(
+                        f"{ctx}: expected_body_bytes must be non-null iff expected_kind == 'get_ok'"
                     )
             elif kind in ("invalid_vault_names", "invalid_hashes"):
                 _require_exact_keys(vec, {"id", "description", "value"}, ctx)
@@ -1107,9 +1057,7 @@ def validate_sync_protocol_cases() -> tuple[int, int]:
                 _check_invalid_frame_input(vec, SYNC_PROTOCOL_SERVER_ERRORS, ctx)
             elif kind == "kdbx_headers":
                 _require_exact_keys(vec, {"id", "description", "bytes_hex", "valid"}, ctx)
-                hx = vec["bytes_hex"]
-                if not isinstance(hx, str) or not EVEN_HEX_RE.match(hx):
-                    raise ValidationError(f"{ctx}.bytes_hex: must be even-length lowercase hex")
+                _check_even_hex(vec["bytes_hex"], f"{ctx}.bytes_hex")
                 if not _is_bool(vec["valid"]):
                     raise ValidationError(f"{ctx}.valid: must be bool")
             else:

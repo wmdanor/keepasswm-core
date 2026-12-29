@@ -1,769 +1,497 @@
-use std::collections::BTreeSet;
-use std::fmt;
-use std::marker::PhantomData;
-
-use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
-use serde::{Deserialize, Serialize};
+use prost::Message;
 
 use crate::error::{ErrorCode, ProtocolError};
 use crate::types::{
-    BodyBytes, ClientRequest, MAX_HEADER_BYTES, PROTOCOL_VERSION, RequestId, ServerMessage,
-    VaultHash, VaultName, VaultStat, validate_error_message, validate_features,
+    BodyBytes, ClientRequest, FRAME_PREFIX_LEN, MAX_HEADER_BYTES, PROTOCOL_VERSION, RequestId,
+    ServerMessage, VaultHash, VaultName, VaultStat, validate_error_message, validate_features,
     validate_server_version,
 };
 
-/// Wrapper enforcing that `T` deserializes strictly from a JSON object (`{...}`),
-/// rejecting serde's default positional array (`[...]`) struct representation.
-#[derive(Debug)]
-pub(crate) struct JsonObject<T>(T);
-
-impl<T> JsonObject<T> {
-    pub(crate) fn into_inner(self) -> T {
-        self.0
-    }
-}
-
-impl<'de, T> Deserialize<'de> for JsonObject<T>
-where
-    T: Deserialize<'de>,
-{
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        struct ObjectOnlyVisitor<T>(PhantomData<T>);
-
-        impl<'de, T> Visitor<'de> for ObjectOnlyVisitor<T>
-        where
-            T: Deserialize<'de>,
-        {
-            type Value = JsonObject<T>;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a JSON object")
-            }
-
-            fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
-            where
-                A: MapAccess<'de>,
-            {
-                let value = T::deserialize(de::value::MapAccessDeserializer::new(map))?;
-                Ok(JsonObject(value))
-            }
-        }
-
-        deserializer.deserialize_map(ObjectOnlyVisitor(PhantomData))
-    }
-}
-
-/// Three-state representation distinguishing an omitted JSON key from explicit `null` or a value.
-#[derive(Default)]
-pub(crate) enum NullableField<T> {
-    #[default]
-    Missing,
-    Null,
-    Value(T),
-}
-
-impl<T> NullableField<T> {
-    pub(crate) fn into_present<E: de::Error>(
-        self,
-        field_name: &'static str,
-    ) -> Result<Option<T>, E> {
-        match self {
-            Self::Missing => Err(E::missing_field(field_name)),
-            Self::Null => Ok(None),
-            Self::Value(value) => Ok(Some(value)),
-        }
-    }
-
-    fn into_present_option(self) -> Result<Option<T>, ProtocolError> {
-        match self {
-            Self::Missing => Err(ProtocolError::InvalidJson),
-            Self::Null => Ok(None),
-            Self::Value(value) => Ok(Some(value)),
-        }
-    }
-}
-
-/// Deserialize an explicitly present nullable field (`null` -> `Null`, value -> `Value(v)`).
-/// Paired with `#[serde(default)]`, an omitted JSON key stays `Missing` and is rejected.
-pub(crate) fn deserialize_present_nullable<'de, D, T>(
-    deserializer: D,
-) -> Result<NullableField<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Ok(match Option::<T>::deserialize(deserializer)? {
-        Some(value) => NullableField::Value(value),
-        None => NullableField::Null,
-    })
-}
-
-/// Returns `true` if `byte` is a forbidden raw ASCII control byte (`0x00..=0x1F` or `0x7F`).
-const fn is_forbidden_header_byte(byte: u8) -> bool {
-    byte < 0x20 || byte == 0x7F
-}
-
-/// Validate framing (`<= MAX_HEADER_BYTES`, single trailing `\n`, no control bytes) and UTF-8.
-fn validate_header_line_utf8(line: &[u8]) -> Result<&str, ProtocolError> {
-    if line.len() > MAX_HEADER_BYTES {
-        return Err(ProtocolError::HeaderTooLarge);
-    }
-    let Some(payload) = line.strip_suffix(b"\n") else {
-        return Err(ProtocolError::InvalidFraming);
-    };
-    if payload.is_empty() || payload.iter().any(|&b| is_forbidden_header_byte(b)) {
-        return Err(ProtocolError::InvalidFraming);
-    }
-    std::str::from_utf8(payload).map_err(|_| ProtocolError::InvalidUtf8)
-}
-
-/// Non-`Default` witness returned by strict JSON object validation.
-#[derive(Debug)]
-struct Validated;
-
-/// Validate that `text` is a single strict JSON object with no duplicate keys at any depth,
-/// no floating-point numbers, and no trailing tokens.
-fn verify_strict_json_object(text: &str) -> Result<(), ProtocolError> {
-    let mut duplicate_found = false;
-    let mut de = serde_json::Deserializer::from_str(text);
-    let result = TopLevelObjectSeed(&mut duplicate_found).deserialize(&mut de);
-    if duplicate_found {
-        return Err(ProtocolError::DuplicateKey);
-    }
-    let _: Validated = result.map_err(|_| ProtocolError::InvalidJson)?;
-    de.end().map_err(|_| ProtocolError::InvalidJson)
-}
-
-struct TopLevelObjectSeed<'a>(&'a mut bool);
-
-impl<'de> DeserializeSeed<'de> for TopLevelObjectSeed<'_> {
-    type Value = Validated;
-
-    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        struct TopLevelVisitor<'a>(&'a mut bool);
-
-        impl<'de> Visitor<'de> for TopLevelVisitor<'_> {
-            type Value = Validated;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a JSON object with unique keys")
-            }
-
-            fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
-            where
-                A: MapAccess<'de>,
-            {
-                visit_unique_map(map, self.0)
-            }
-        }
-
-        deserializer.deserialize_map(TopLevelVisitor(self.0))
-    }
-}
-
-struct StrictValueSeed<'a>(&'a mut bool);
-
-impl<'de> DeserializeSeed<'de> for StrictValueSeed<'_> {
-    type Value = Validated;
-
-    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        struct StrictValueVisitor<'a>(&'a mut bool);
-
-        impl<'de> Visitor<'de> for StrictValueVisitor<'_> {
-            type Value = Validated;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a non-float JSON value with unique object keys")
-            }
-
-            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(Validated)
-            }
-
-            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(Validated)
-            }
-
-            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(Validated)
-            }
-
-            fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
-                Ok(Validated)
-            }
-
-            fn visit_unit<E>(self) -> Result<Self::Value, E> {
-                Ok(Validated)
-            }
-
-            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
-            where
-                A: SeqAccess<'de>,
-            {
-                while seq.next_element_seed(StrictValueSeed(self.0))?.is_some() {}
-                Ok(Validated)
-            }
-
-            fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
-            where
-                A: MapAccess<'de>,
-            {
-                visit_unique_map(map, self.0)
-            }
-        }
-
-        deserializer.deserialize_any(StrictValueVisitor(self.0))
-    }
-}
-
-fn visit_unique_map<'de, A>(mut map: A, duplicate_found: &mut bool) -> Result<Validated, A::Error>
-where
-    A: MapAccess<'de>,
-{
-    let mut seen = BTreeSet::new();
-    while let Some(key) = map.next_key::<String>()? {
-        if !seen.insert(key) {
-            *duplicate_found = true;
-            return Err(de::Error::custom("duplicate JSON object key"));
-        }
-        let _: Validated = map.next_value_seed(StrictValueSeed(duplicate_found))?;
-    }
-    Ok(Validated)
-}
-
-fn deserialize_object<'de, T>(text: &'de str) -> Result<T, ProtocolError>
-where
-    T: Deserialize<'de>,
-{
-    serde_json::from_str::<JsonObject<T>>(text)
-        .map(JsonObject::into_inner)
-        .map_err(|_| ProtocolError::InvalidJson)
-}
-
-fn finalize_encoded_line(mut bytes: Vec<u8>) -> Result<Vec<u8>, ProtocolError> {
-    if bytes.is_empty() || bytes.iter().any(|&b| is_forbidden_header_byte(b)) {
-        return Err(ProtocolError::InvalidFraming);
-    }
-    bytes.push(b'\n');
-    if bytes.len() > MAX_HEADER_BYTES {
-        return Err(ProtocolError::HeaderTooLarge);
-    }
-    Ok(bytes)
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawVaultStat {
+#[derive(Clone, PartialEq, Message)]
+struct WireVaultStat {
+    #[prost(bool, tag = "1")]
     exists: bool,
-    #[serde(default, deserialize_with = "deserialize_present_nullable")]
-    sha256: NullableField<String>,
+    #[prost(bytes = "vec", tag = "2")]
+    sha256: Vec<u8>,
+    #[prost(uint64, tag = "3")]
     size: u64,
+    #[prost(int64, tag = "4")]
     mtime: i64,
 }
 
-impl RawVaultStat {
-    fn try_into_vault_stat(self) -> Result<VaultStat, ProtocolError> {
-        let sha256_str = self.sha256.into_present_option()?;
-        let sha256 = match sha256_str {
-            Some(raw_hash) => Some(VaultHash::parse_hex(&raw_hash)?),
-            None => None,
-        };
-        VaultStat::from_parts(self.exists, sha256, self.size, self.mtime)
+impl WireVaultStat {
+    fn from_domain(stat: VaultStat) -> Self {
+        match stat {
+            VaultStat::Missing => Self {
+                exists: false,
+                sha256: Vec::new(),
+                size: 0,
+                mtime: 0,
+            },
+            VaultStat::Present {
+                sha256,
+                size,
+                mtime,
+            } => Self {
+                exists: true,
+                sha256: sha256.as_bytes().to_vec(),
+                size,
+                mtime,
+            },
+        }
+    }
+
+    fn try_into_domain(self) -> Result<VaultStat, ProtocolError> {
+        if !self.exists {
+            if self.sha256.is_empty() && self.size == 0 && self.mtime == 0 {
+                Ok(VaultStat::Missing)
+            } else {
+                Err(ProtocolError::InvalidVaultStat)
+            }
+        } else if self.sha256.is_empty() {
+            Err(ProtocolError::InvalidVaultStat)
+        } else {
+            let sha256 = VaultHash::from_slice(&self.sha256)?;
+            Ok(VaultStat::Present {
+                sha256,
+                size: self.size,
+                mtime: self.mtime,
+            })
+        }
     }
 }
 
-#[derive(Deserialize)]
-struct ClientOpTag {
-    op: String,
+#[derive(Clone, PartialEq, Message)]
+struct WireClientFrame {
+    #[prost(uint64, tag = "1")]
+    id: u64,
+    #[prost(oneof = "WireClientRequest", tags = "2, 3, 4, 5, 6, 7, 8")]
+    request: Option<WireClientRequest>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawHello {
-    #[serde(rename = "op")]
-    _op: String,
-    id: RequestId,
-    v: u32,
+#[derive(Clone, PartialEq, prost::Oneof)]
+enum WireClientRequest {
+    #[prost(message, tag = "2")]
+    Hello(WireHelloRequest),
+    #[prost(message, tag = "3")]
+    Ping(WirePingRequest),
+    #[prost(message, tag = "4")]
+    Stat(WireStatRequest),
+    #[prost(message, tag = "5")]
+    Get(WireGetRequest),
+    #[prost(message, tag = "6")]
+    Put(WirePutRequest),
+    #[prost(message, tag = "7")]
+    Subscribe(WireSubscribeRequest),
+    #[prost(message, tag = "8")]
+    Unsubscribe(WireUnsubscribeRequest),
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawPing {
-    #[serde(rename = "op")]
-    _op: String,
-    id: RequestId,
+#[derive(Clone, PartialEq, Message)]
+struct WireHelloRequest {
+    #[prost(uint32, tag = "1")]
+    protocol_version: u32,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawVaultOp {
-    #[serde(rename = "op")]
-    _op: String,
-    id: RequestId,
+#[derive(Clone, PartialEq, Message)]
+struct WirePingRequest {}
+
+#[derive(Clone, PartialEq, Message)]
+struct WireStatRequest {
+    #[prost(string, tag = "1")]
     vault: String,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawPut {
-    #[serde(rename = "op")]
-    _op: String,
-    id: RequestId,
+#[derive(Clone, PartialEq, Message)]
+struct WireGetRequest {
+    #[prost(string, tag = "1")]
     vault: String,
-    #[serde(default, deserialize_with = "deserialize_present_nullable")]
-    expected_sha256: NullableField<String>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct WirePutRequest {
+    #[prost(string, tag = "1")]
+    vault: String,
+    #[prost(bytes = "vec", optional, tag = "2")]
+    expected_sha256: Option<Vec<u8>>,
+    #[prost(uint64, tag = "3")]
     body_bytes: u64,
 }
 
-/// Strictly parse a single `\n`-terminated client request header line (`kpwm-sync-v1`).
-///
-/// Enforces `<= MAX_HEADER_BYTES`, strict `\n` framing without control bytes, valid UTF-8,
-/// JSON object structure, duplicate-key rejection at all nesting depths, `deny_unknown_fields`,
-/// explicit `expected_sha256` presence on `put`, and domain validation for `VaultName`,
-/// `VaultHash`, and `body_bytes`.
-///
-/// # Errors
-/// Returns a static [`ProtocolError`] variant describing why the header line was rejected.
-pub fn parse_client_request_line(line: &[u8]) -> Result<ClientRequest, ProtocolError> {
-    let text = validate_header_line_utf8(line)?;
-    verify_strict_json_object(text)?;
-
-    let tag: ClientOpTag = deserialize_object(text)?;
-    match tag.op.as_str() {
-        "hello" => {
-            let raw: RawHello = deserialize_object(text)?;
-            Ok(ClientRequest::Hello {
-                id: raw.id,
-                v: raw.v,
-            })
-        }
-        "ping" => {
-            let raw: RawPing = deserialize_object(text)?;
-            Ok(ClientRequest::Ping { id: raw.id })
-        }
-        "stat" => {
-            let raw: RawVaultOp = deserialize_object(text)?;
-            Ok(ClientRequest::Stat {
-                id: raw.id,
-                vault: VaultName::parse(&raw.vault)?,
-            })
-        }
-        "get" => {
-            let raw: RawVaultOp = deserialize_object(text)?;
-            Ok(ClientRequest::Get {
-                id: raw.id,
-                vault: VaultName::parse(&raw.vault)?,
-            })
-        }
-        "put" => {
-            let raw: RawPut = deserialize_object(text)?;
-            let vault = VaultName::parse(&raw.vault)?;
-            let expected_sha256 = match raw.expected_sha256.into_present_option()? {
-                Some(raw_hash) => Some(VaultHash::parse_hex(&raw_hash)?),
-                None => None,
-            };
-            let body_bytes = BodyBytes::new(raw.body_bytes)?;
-            Ok(ClientRequest::Put {
-                id: raw.id,
-                vault,
-                expected_sha256,
-                body_bytes,
-            })
-        }
-        "subscribe" => {
-            let raw: RawVaultOp = deserialize_object(text)?;
-            Ok(ClientRequest::Subscribe {
-                id: raw.id,
-                vault: VaultName::parse(&raw.vault)?,
-            })
-        }
-        "unsubscribe" => {
-            let raw: RawVaultOp = deserialize_object(text)?;
-            Ok(ClientRequest::Unsubscribe {
-                id: raw.id,
-                vault: VaultName::parse(&raw.vault)?,
-            })
-        }
-        _ => Err(ProtocolError::UnknownOperation),
-    }
+#[derive(Clone, PartialEq, Message)]
+struct WireSubscribeRequest {
+    #[prost(string, tag = "1")]
+    vault: String,
 }
 
-#[derive(Deserialize)]
-struct ServerKindTag {
-    event: Option<String>,
-    ok: Option<bool>,
-    #[serde(rename = "type")]
-    response_type: Option<String>,
+#[derive(Clone, PartialEq, Message)]
+struct WireUnsubscribeRequest {
+    #[prost(string, tag = "1")]
+    vault: String,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawHelloOk {
-    id: RequestId,
-    #[serde(rename = "ok")]
-    _ok: bool,
-    #[serde(rename = "type")]
-    _response_type: String,
-    v: u32,
+#[derive(Clone, PartialEq, Message)]
+struct WireServerFrame {
+    #[prost(uint64, optional, tag = "1")]
+    id: Option<u64>,
+    #[prost(oneof = "WireServerPayload", tags = "2, 3, 4, 5, 6, 7, 8, 9")]
+    payload: Option<WireServerPayload>,
+}
+
+#[derive(Clone, PartialEq, prost::Oneof)]
+enum WireServerPayload {
+    #[prost(message, tag = "2")]
+    HelloOk(WireHelloOkResponse),
+    #[prost(message, tag = "3")]
+    Pong(WirePongResponse),
+    #[prost(message, tag = "4")]
+    StatOk(WireStatOkResponse),
+    #[prost(message, tag = "5")]
+    UnsubscribeOk(WireUnsubscribeOkResponse),
+    #[prost(message, tag = "6")]
+    GetOk(WireGetOkResponse),
+    #[prost(message, tag = "7")]
+    Error(WireErrorResponse),
+    #[prost(message, tag = "8")]
+    Changed(WireChangedEvent),
+    #[prost(message, tag = "9")]
+    Heartbeat(WireHeartbeatEvent),
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct WireHelloOkResponse {
+    #[prost(uint32, tag = "1")]
+    protocol_version: u32,
+    #[prost(string, tag = "2")]
     server_version: String,
+    #[prost(uint64, tag = "3")]
     max_vault_bytes: u64,
+    #[prost(string, repeated, tag = "4")]
     features: Vec<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawIdOk {
-    id: RequestId,
-    #[serde(rename = "ok")]
-    _ok: bool,
-    #[serde(rename = "type")]
-    _response_type: String,
+#[derive(Clone, PartialEq, Message)]
+struct WirePongResponse {}
+
+#[derive(Clone, PartialEq, Message)]
+struct WireStatOkResponse {
+    #[prost(message, optional, tag = "1")]
+    stat: Option<WireVaultStat>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawStatOk {
-    id: RequestId,
-    #[serde(rename = "ok")]
-    _ok: bool,
-    #[serde(rename = "type")]
-    _response_type: String,
-    stat: JsonObject<RawVaultStat>,
-}
+#[derive(Clone, PartialEq, Message)]
+struct WireUnsubscribeOkResponse {}
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawGetOk {
-    id: RequestId,
-    #[serde(rename = "ok")]
-    _ok: bool,
-    #[serde(rename = "type")]
-    _response_type: String,
-    sha256: String,
+#[derive(Clone, PartialEq, Message)]
+struct WireGetOkResponse {
+    #[prost(bytes = "vec", tag = "1")]
+    sha256: Vec<u8>,
+    #[prost(uint64, tag = "2")]
     size: u64,
+    #[prost(int64, tag = "3")]
     mtime: i64,
+    #[prost(uint64, tag = "4")]
     body_bytes: u64,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawError {
-    #[serde(default, deserialize_with = "deserialize_present_nullable")]
-    id: NullableField<RequestId>,
-    #[serde(rename = "ok")]
-    _ok: bool,
-    error: ErrorCode,
+#[derive(Clone, PartialEq, Message)]
+struct WireErrorResponse {
+    #[prost(int32, tag = "1")]
+    code: i32,
+    #[prost(string, tag = "2")]
     message: String,
-    #[serde(default, deserialize_with = "deserialize_present_nullable")]
-    current: NullableField<JsonObject<RawVaultStat>>,
+    #[prost(message, optional, tag = "3")]
+    current: Option<WireVaultStat>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawChanged {
-    #[serde(rename = "event")]
-    _event: String,
+#[derive(Clone, PartialEq, Message)]
+struct WireChangedEvent {
+    #[prost(string, tag = "1")]
     vault: String,
-    stat: JsonObject<RawVaultStat>,
+    #[prost(message, optional, tag = "2")]
+    stat: Option<WireVaultStat>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawHeartbeat {
-    #[serde(rename = "event")]
-    _event: String,
+#[derive(Clone, PartialEq, Message)]
+struct WireHeartbeatEvent {}
+
+fn validate_header_len(len: usize) -> Result<u32, ProtocolError> {
+    if len == 0 {
+        return Err(ProtocolError::InvalidFraming);
+    }
+    if len > MAX_HEADER_BYTES {
+        return Err(ProtocolError::HeaderTooLarge);
+    }
+    u32::try_from(len).map_err(|_| ProtocolError::HeaderTooLarge)
 }
 
-/// Strictly parse a single `\n`-terminated server response or push event header line (`kpwm-sync-v1`).
-///
-/// Enforces the exact same framing, UTF-8, duplicate-key, object-only, and `deny_unknown_fields`
-/// guarantees as [`parse_client_request_line`], plus domain validation for `HelloOk`, `VaultStat`,
-/// `GetOk` (`size == body_bytes`), `Error` (`conflict` <=> `current`), and `Changed`.
+/// Encode a validated Protobuf header payload length (`1..=MAX_HEADER_BYTES`) into a 4-byte
+/// big-endian unsigned integer prefix.
 ///
 /// # Errors
-/// Returns a static [`ProtocolError`] variant describing why the server header line was rejected.
-pub fn parse_server_message_line(line: &[u8]) -> Result<ServerMessage, ProtocolError> {
-    let text = validate_header_line_utf8(line)?;
-    verify_strict_json_object(text)?;
-
-    let tag: ServerKindTag = deserialize_object(text)?;
-    match (tag.event.as_deref(), tag.ok, tag.response_type.as_deref()) {
-        (Some(event), None, None) => parse_server_event(event, text),
-        (None, Some(true), Some(resp_type)) => parse_server_ok_response(resp_type, text),
-        (None, Some(false), None) => parse_server_error_response(text),
-        _ => Err(ProtocolError::InvalidJson),
-    }
+/// Returns [`ProtocolError::InvalidFraming`] when `payload_len == 0`, or
+/// [`ProtocolError::HeaderTooLarge`] when `payload_len > MAX_HEADER_BYTES`.
+pub fn encode_frame_prefix(payload_len: usize) -> Result<[u8; FRAME_PREFIX_LEN], ProtocolError> {
+    let len_u32 = validate_header_len(payload_len)?;
+    Ok(len_u32.to_be_bytes())
 }
 
-fn parse_server_event(event: &str, text: &str) -> Result<ServerMessage, ProtocolError> {
-    match event {
-        "changed" => {
-            let raw: RawChanged = deserialize_object(text)?;
-            let vault = VaultName::parse(&raw.vault)?;
-            let stat = raw.stat.into_inner().try_into_vault_stat()?;
-            Ok(ServerMessage::Changed { vault, stat })
-        }
-        "heartbeat" => {
-            let _raw: RawHeartbeat = deserialize_object(text)?;
-            Ok(ServerMessage::Heartbeat)
-        }
-        _ => Err(ProtocolError::UnknownMessageKind),
-    }
+/// Decode and validate a 4-byte big-endian unsigned integer frame header length prefix.
+///
+/// # Errors
+/// Returns [`ProtocolError::InvalidFraming`] when the declared length is `0`, or
+/// [`ProtocolError::HeaderTooLarge`] when the declared length exceeds [`MAX_HEADER_BYTES`].
+pub fn decode_frame_prefix(prefix: [u8; FRAME_PREFIX_LEN]) -> Result<usize, ProtocolError> {
+    let len_u32 = u32::from_be_bytes(prefix);
+    let len = usize::try_from(len_u32).map_err(|_| ProtocolError::HeaderTooLarge)?;
+    let _ = validate_header_len(len)?;
+    Ok(len)
 }
 
-fn parse_server_ok_response(resp_type: &str, text: &str) -> Result<ServerMessage, ProtocolError> {
-    match resp_type {
-        "hello" => {
-            let raw: RawHelloOk = deserialize_object(text)?;
-            if raw.v != PROTOCOL_VERSION {
-                return Err(ProtocolError::UnsupportedVersion);
-            }
-            validate_server_version(&raw.server_version)?;
-            let max_vault_bytes = BodyBytes::new(raw.max_vault_bytes)?;
-            validate_features(&raw.features)?;
-            Ok(ServerMessage::HelloOk {
-                id: raw.id,
-                v: raw.v,
-                server_version: raw.server_version,
-                max_vault_bytes,
-                features: raw.features,
-            })
-        }
-        "pong" => {
-            let raw: RawIdOk = deserialize_object(text)?;
-            Ok(ServerMessage::Pong { id: raw.id })
-        }
-        "stat" => {
-            let raw: RawStatOk = deserialize_object(text)?;
-            let stat = raw.stat.into_inner().try_into_vault_stat()?;
-            Ok(ServerMessage::StatOk { id: raw.id, stat })
-        }
-        "unsubscribe" => {
-            let raw: RawIdOk = deserialize_object(text)?;
-            Ok(ServerMessage::UnsubscribeOk { id: raw.id })
-        }
-        "get" => {
-            let raw: RawGetOk = deserialize_object(text)?;
-            let sha256 = VaultHash::parse_hex(&raw.sha256)?;
-            let body_bytes = BodyBytes::new(raw.body_bytes)?;
-            if raw.size != body_bytes.get() {
-                return Err(ProtocolError::InconsistentBodySize);
-            }
-            Ok(ServerMessage::GetOk {
-                id: raw.id,
-                sha256,
-                mtime: raw.mtime,
-                body_bytes,
-            })
-        }
-        _ => Err(ProtocolError::UnknownMessageKind),
-    }
+fn frame_payload(payload: &[u8]) -> Result<Vec<u8>, ProtocolError> {
+    let prefix = encode_frame_prefix(payload.len())?;
+    let mut out = Vec::with_capacity(FRAME_PREFIX_LEN.saturating_add(payload.len()));
+    out.extend_from_slice(&prefix);
+    out.extend_from_slice(payload);
+    Ok(out)
 }
 
-fn parse_server_error_response(text: &str) -> Result<ServerMessage, ProtocolError> {
-    let raw: RawError = deserialize_object(text)?;
-    let id = raw.id.into_present_option()?;
-    validate_error_message(&raw.message)?;
-    let current = match (raw.error, raw.current) {
-        (ErrorCode::Conflict, NullableField::Value(raw_stat)) => {
-            Some(raw_stat.into_inner().try_into_vault_stat()?)
-        }
-        (ErrorCode::Conflict, NullableField::Missing | NullableField::Null) => {
-            return Err(ProtocolError::InvalidErrorPayload);
-        }
-        (
-            ErrorCode::BadRequest
-            | ErrorCode::UnsupportedVersion
-            | ErrorCode::InvalidVaultName
-            | ErrorCode::NotFound
-            | ErrorCode::TooLarge
-            | ErrorCode::InvalidKdbx
-            | ErrorCode::InternalError,
-            NullableField::Missing,
-        ) => None,
-        (
-            ErrorCode::BadRequest
-            | ErrorCode::UnsupportedVersion
-            | ErrorCode::InvalidVaultName
-            | ErrorCode::NotFound
-            | ErrorCode::TooLarge
-            | ErrorCode::InvalidKdbx
-            | ErrorCode::InternalError,
-            NullableField::Null | NullableField::Value(_),
-        ) => return Err(ProtocolError::InvalidErrorPayload),
+fn unframe_payload(frame: &[u8]) -> Result<&[u8], ProtocolError> {
+    let Some((prefix, payload)) = frame.split_first_chunk::<FRAME_PREFIX_LEN>() else {
+        return Err(ProtocolError::InvalidFraming);
     };
-    Ok(ServerMessage::Error {
-        id,
-        error: raw.error,
-        message: raw.message,
-        current,
-    })
+    let declared_len = decode_frame_prefix(*prefix)?;
+    if payload.len() != declared_len {
+        return Err(ProtocolError::InvalidFraming);
+    }
+    Ok(payload)
 }
 
-/// Encode a [`ClientRequest`] as a canonical single-line UTF-8 JSON header terminated by `\n`,
-/// verified to be `<= MAX_HEADER_BYTES`.
+/// Encode a [`ClientRequest`] into raw Protobuf `keepasswm.sync.v1.ClientFrame` payload bytes
+/// (without the 4-byte length prefix), verified to be within `1..=MAX_HEADER_BYTES`.
 ///
 /// # Errors
-/// Returns [`ProtocolError`] if serialization fails or the resulting line exceeds [`MAX_HEADER_BYTES`].
-pub fn encode_client_request_line(request: &ClientRequest) -> Result<Vec<u8>, ProtocolError> {
-    #[derive(Serialize)]
-    struct WireHello {
-        op: &'static str,
-        id: RequestId,
-        v: u32,
-    }
-
-    #[derive(Serialize)]
-    struct WirePing {
-        op: &'static str,
-        id: RequestId,
-    }
-
-    #[derive(Serialize)]
-    struct WireVaultOp<'a> {
-        op: &'static str,
-        id: RequestId,
-        vault: &'a VaultName,
-    }
-
-    #[derive(Serialize)]
-    struct WirePut<'a> {
-        op: &'static str,
-        id: RequestId,
-        vault: &'a VaultName,
-        expected_sha256: Option<VaultHash>,
-        body_bytes: BodyBytes,
-    }
-
-    let encoded = match request {
-        ClientRequest::Hello { id, v } => serde_json::to_vec(&WireHello {
-            op: "hello",
-            id: *id,
-            v: *v,
-        }),
-        ClientRequest::Ping { id } => serde_json::to_vec(&WirePing {
-            op: "ping",
-            id: *id,
-        }),
-        ClientRequest::Stat { id, vault } => serde_json::to_vec(&WireVaultOp {
-            op: "stat",
-            id: *id,
-            vault,
-        }),
-        ClientRequest::Get { id, vault } => serde_json::to_vec(&WireVaultOp {
-            op: "get",
-            id: *id,
-            vault,
-        }),
+/// Returns [`ProtocolError`] if the encoded payload length violates framing bounds.
+pub fn encode_client_request_payload(request: &ClientRequest) -> Result<Vec<u8>, ProtocolError> {
+    let (id, wire_req) = match request {
+        ClientRequest::Hello { id, v } => (
+            id.get(),
+            WireClientRequest::Hello(WireHelloRequest {
+                protocol_version: *v,
+            }),
+        ),
+        ClientRequest::Ping { id } => (id.get(), WireClientRequest::Ping(WirePingRequest {})),
+        ClientRequest::Stat { id, vault } => (
+            id.get(),
+            WireClientRequest::Stat(WireStatRequest {
+                vault: vault.as_str().to_owned(),
+            }),
+        ),
+        ClientRequest::Get { id, vault } => (
+            id.get(),
+            WireClientRequest::Get(WireGetRequest {
+                vault: vault.as_str().to_owned(),
+            }),
+        ),
         ClientRequest::Put {
             id,
             vault,
             expected_sha256,
             body_bytes,
-        } => serde_json::to_vec(&WirePut {
-            op: "put",
-            id: *id,
-            vault,
-            expected_sha256: *expected_sha256,
-            body_bytes: *body_bytes,
-        }),
-        ClientRequest::Subscribe { id, vault } => serde_json::to_vec(&WireVaultOp {
-            op: "subscribe",
-            id: *id,
-            vault,
-        }),
-        ClientRequest::Unsubscribe { id, vault } => serde_json::to_vec(&WireVaultOp {
-            op: "unsubscribe",
-            id: *id,
-            vault,
-        }),
-    }
-    .map_err(|_| ProtocolError::InvalidJson)?;
+        } => (
+            id.get(),
+            WireClientRequest::Put(WirePutRequest {
+                vault: vault.as_str().to_owned(),
+                expected_sha256: expected_sha256.map(|hash| hash.as_bytes().to_vec()),
+                body_bytes: body_bytes.get(),
+            }),
+        ),
+        ClientRequest::Subscribe { id, vault } => (
+            id.get(),
+            WireClientRequest::Subscribe(WireSubscribeRequest {
+                vault: vault.as_str().to_owned(),
+            }),
+        ),
+        ClientRequest::Unsubscribe { id, vault } => (
+            id.get(),
+            WireClientRequest::Unsubscribe(WireUnsubscribeRequest {
+                vault: vault.as_str().to_owned(),
+            }),
+        ),
+    };
 
-    finalize_encoded_line(encoded)
+    let wire = WireClientFrame {
+        id,
+        request: Some(wire_req),
+    };
+    let payload = wire.encode_to_vec();
+    let _ = validate_header_len(payload.len())?;
+    Ok(payload)
 }
 
-#[derive(Serialize)]
-struct WireHelloOk<'a> {
-    id: RequestId,
-    ok: bool,
-    #[serde(rename = "type")]
-    response_type: &'static str,
-    v: u32,
-    server_version: &'a str,
-    max_vault_bytes: BodyBytes,
-    features: &'a [String],
-}
-
-#[derive(Serialize)]
-struct WireIdOk {
-    id: RequestId,
-    ok: bool,
-    #[serde(rename = "type")]
-    response_type: &'static str,
-}
-
-#[derive(Serialize)]
-struct WireStatOk {
-    id: RequestId,
-    ok: bool,
-    #[serde(rename = "type")]
-    response_type: &'static str,
-    stat: VaultStat,
-}
-
-#[derive(Serialize)]
-struct WireGetOk {
-    id: RequestId,
-    ok: bool,
-    #[serde(rename = "type")]
-    response_type: &'static str,
-    sha256: VaultHash,
-    size: u64,
-    mtime: i64,
-    body_bytes: BodyBytes,
-}
-
-#[derive(Serialize)]
-struct WireError<'a> {
-    id: Option<RequestId>,
-    ok: bool,
-    error: ErrorCode,
-    message: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    current: Option<VaultStat>,
-}
-
-#[derive(Serialize)]
-struct WireChanged<'a> {
-    event: &'static str,
-    vault: &'a VaultName,
-    stat: VaultStat,
-}
-
-#[derive(Serialize)]
-struct WireHeartbeat {
-    event: &'static str,
-}
-
-/// Encode a [`ServerMessage`] as a canonical single-line UTF-8 JSON header terminated by `\n`,
-/// validating all domain invariants (`HelloOk` `v`/`server_version`/`features`, `Error` `message`
-/// and `conflict`/`current` pairing) and verifying total length `<= MAX_HEADER_BYTES`.
+/// Encode a [`ClientRequest`] as a length-prefixed binary frame header
+/// (`[4-byte big-endian u32 length][Protobuf ClientFrame]`).
 ///
 /// # Errors
-/// Returns [`ProtocolError`] if any field violates `kpwm-sync-v1` invariants or the line exceeds
-/// [`MAX_HEADER_BYTES`].
-pub fn encode_server_message_line(message: &ServerMessage) -> Result<Vec<u8>, ProtocolError> {
-    let encoded = match message {
+/// Returns [`ProtocolError`] if the encoded payload violates framing bounds.
+pub fn encode_client_request(request: &ClientRequest) -> Result<Vec<u8>, ProtocolError> {
+    let payload = encode_client_request_payload(request)?;
+    frame_payload(&payload)
+}
+
+/// Strictly decode raw Protobuf `keepasswm.sync.v1.ClientFrame` payload bytes (after reading the
+/// 4-byte length prefix from the stream).
+///
+/// Enforces `1..=MAX_HEADER_BYTES`, valid Protobuf wire format and UTF-8, required `request`
+/// `oneof`, and domain validation for `VaultName`, `VaultHash`, and `BodyBytes`.
+///
+/// # Errors
+/// Returns a static [`ProtocolError`] variant describing why the payload was rejected.
+pub fn decode_client_request_payload(payload: &[u8]) -> Result<ClientRequest, ProtocolError> {
+    let _ = validate_header_len(payload.len())?;
+    let raw = WireClientFrame::decode(payload).map_err(|_| ProtocolError::InvalidProtobuf)?;
+    let id = RequestId::new(raw.id);
+    let Some(request) = raw.request else {
+        return Err(ProtocolError::UnknownOperation);
+    };
+
+    match request {
+        WireClientRequest::Hello(hello) => Ok(ClientRequest::Hello {
+            id,
+            v: hello.protocol_version,
+        }),
+        WireClientRequest::Ping(_) => Ok(ClientRequest::Ping { id }),
+        WireClientRequest::Stat(stat) => Ok(ClientRequest::Stat {
+            id,
+            vault: VaultName::parse(&stat.vault)?,
+        }),
+        WireClientRequest::Get(get) => Ok(ClientRequest::Get {
+            id,
+            vault: VaultName::parse(&get.vault)?,
+        }),
+        WireClientRequest::Put(put) => {
+            let vault = VaultName::parse(&put.vault)?;
+            let expected_sha256 = match put.expected_sha256 {
+                Some(raw_hash) => Some(VaultHash::from_slice(&raw_hash)?),
+                None => None,
+            };
+            let body_bytes = BodyBytes::new(put.body_bytes)?;
+            Ok(ClientRequest::Put {
+                id,
+                vault,
+                expected_sha256,
+                body_bytes,
+            })
+        }
+        WireClientRequest::Subscribe(sub) => Ok(ClientRequest::Subscribe {
+            id,
+            vault: VaultName::parse(&sub.vault)?,
+        }),
+        WireClientRequest::Unsubscribe(unsub) => Ok(ClientRequest::Unsubscribe {
+            id,
+            vault: VaultName::parse(&unsub.vault)?,
+        }),
+    }
+}
+
+/// Strictly decode a complete length-prefixed client request header frame
+/// (`[4-byte big-endian u32 length][Protobuf ClientFrame]`).
+///
+/// # Errors
+/// Returns a static [`ProtocolError`] variant if framing, Protobuf decoding, or validation fails.
+pub fn decode_client_request(frame: &[u8]) -> Result<ClientRequest, ProtocolError> {
+    let payload = unframe_payload(frame)?;
+    decode_client_request_payload(payload)
+}
+
+fn encode_error_response(
+    id: Option<RequestId>,
+    error: ErrorCode,
+    message: &str,
+    current: Option<VaultStat>,
+) -> Result<WireServerFrame, ProtocolError> {
+    validate_error_message(message)?;
+    let wire_current = match (error, current) {
+        (ErrorCode::Conflict, Some(stat)) => Some(WireVaultStat::from_domain(stat)),
+        (
+            ErrorCode::BadRequest
+            | ErrorCode::UnsupportedVersion
+            | ErrorCode::InvalidVaultName
+            | ErrorCode::NotFound
+            | ErrorCode::TooLarge
+            | ErrorCode::InvalidKdbx
+            | ErrorCode::InternalError,
+            None,
+        ) => None,
+        (ErrorCode::Conflict, None)
+        | (
+            ErrorCode::BadRequest
+            | ErrorCode::UnsupportedVersion
+            | ErrorCode::InvalidVaultName
+            | ErrorCode::NotFound
+            | ErrorCode::TooLarge
+            | ErrorCode::InvalidKdbx
+            | ErrorCode::InternalError,
+            Some(_),
+        ) => return Err(ProtocolError::InvalidErrorPayload),
+    };
+    Ok(WireServerFrame {
+        id: id.map(RequestId::get),
+        payload: Some(WireServerPayload::Error(WireErrorResponse {
+            code: error.to_proto_i32(),
+            message: message.to_owned(),
+            current: wire_current,
+        })),
+    })
+}
+
+fn decode_error_response(
+    raw_id: Option<u64>,
+    err: WireErrorResponse,
+) -> Result<ServerMessage, ProtocolError> {
+    let id = raw_id.map(RequestId::new);
+    let error = ErrorCode::from_proto_i32(err.code)?;
+    validate_error_message(&err.message)?;
+    let current = match (error, err.current) {
+        (ErrorCode::Conflict, Some(raw_stat)) => Some(raw_stat.try_into_domain()?),
+        (
+            ErrorCode::BadRequest
+            | ErrorCode::UnsupportedVersion
+            | ErrorCode::InvalidVaultName
+            | ErrorCode::NotFound
+            | ErrorCode::TooLarge
+            | ErrorCode::InvalidKdbx
+            | ErrorCode::InternalError,
+            None,
+        ) => None,
+        (ErrorCode::Conflict, None)
+        | (
+            ErrorCode::BadRequest
+            | ErrorCode::UnsupportedVersion
+            | ErrorCode::InvalidVaultName
+            | ErrorCode::NotFound
+            | ErrorCode::TooLarge
+            | ErrorCode::InvalidKdbx
+            | ErrorCode::InternalError,
+            Some(_),
+        ) => return Err(ProtocolError::InvalidErrorPayload),
+    };
+    Ok(ServerMessage::Error {
+        id,
+        error,
+        message: err.message,
+        current,
+    })
+}
+
+/// Encode a [`ServerMessage`] into raw Protobuf `keepasswm.sync.v1.ServerFrame` payload bytes
+/// (without the 4-byte length prefix), validating all domain invariants (`HelloOk`
+/// `v`/`server_version`/`features`, `Error` `message` and `Conflict`/`current` pairing).
+///
+/// # Errors
+/// Returns [`ProtocolError`] if any field violates `kpwm-sync-v1` invariants or framing bounds.
+pub fn encode_server_message_payload(message: &ServerMessage) -> Result<Vec<u8>, ProtocolError> {
+    let wire = match message {
         ServerMessage::HelloOk {
             id,
             v,
@@ -776,151 +504,179 @@ pub fn encode_server_message_line(message: &ServerMessage) -> Result<Vec<u8>, Pr
             }
             validate_server_version(server_version)?;
             validate_features(features)?;
-            serde_json::to_vec(&WireHelloOk {
-                id: *id,
-                ok: true,
-                response_type: "hello",
-                v: *v,
-                server_version,
-                max_vault_bytes: *max_vault_bytes,
-                features,
-            })
+            WireServerFrame {
+                id: Some(id.get()),
+                payload: Some(WireServerPayload::HelloOk(WireHelloOkResponse {
+                    protocol_version: *v,
+                    server_version: server_version.clone(),
+                    max_vault_bytes: max_vault_bytes.get(),
+                    features: features.clone(),
+                })),
+            }
         }
-        ServerMessage::Pong { id } => serde_json::to_vec(&WireIdOk {
-            id: *id,
-            ok: true,
-            response_type: "pong",
-        }),
-        ServerMessage::StatOk { id, stat } => serde_json::to_vec(&WireStatOk {
-            id: *id,
-            ok: true,
-            response_type: "stat",
-            stat: *stat,
-        }),
-        ServerMessage::UnsubscribeOk { id } => serde_json::to_vec(&WireIdOk {
-            id: *id,
-            ok: true,
-            response_type: "unsubscribe",
-        }),
+        ServerMessage::Pong { id } => WireServerFrame {
+            id: Some(id.get()),
+            payload: Some(WireServerPayload::Pong(WirePongResponse {})),
+        },
+        ServerMessage::StatOk { id, stat } => WireServerFrame {
+            id: Some(id.get()),
+            payload: Some(WireServerPayload::StatOk(WireStatOkResponse {
+                stat: Some(WireVaultStat::from_domain(*stat)),
+            })),
+        },
+        ServerMessage::UnsubscribeOk { id } => WireServerFrame {
+            id: Some(id.get()),
+            payload: Some(WireServerPayload::UnsubscribeOk(
+                WireUnsubscribeOkResponse {},
+            )),
+        },
         ServerMessage::GetOk {
             id,
             sha256,
             mtime,
             body_bytes,
-        } => serde_json::to_vec(&WireGetOk {
-            id: *id,
-            ok: true,
-            response_type: "get",
-            sha256: *sha256,
-            size: body_bytes.get(),
-            mtime: *mtime,
-            body_bytes: *body_bytes,
-        }),
+        } => WireServerFrame {
+            id: Some(id.get()),
+            payload: Some(WireServerPayload::GetOk(WireGetOkResponse {
+                sha256: sha256.as_bytes().to_vec(),
+                size: body_bytes.get(),
+                mtime: *mtime,
+                body_bytes: body_bytes.get(),
+            })),
+        },
         ServerMessage::Error {
             id,
             error,
-            message: err_msg,
+            message,
             current,
-        } => {
-            validate_error_message(err_msg)?;
-            let expected_current = matches!(error, ErrorCode::Conflict);
-            if current.is_some() != expected_current {
-                return Err(ProtocolError::InvalidErrorPayload);
-            }
-            serde_json::to_vec(&WireError {
-                id: *id,
-                ok: false,
-                error: *error,
-                message: err_msg,
-                current: *current,
-            })
-        }
-        ServerMessage::Changed { vault, stat } => serde_json::to_vec(&WireChanged {
-            event: "changed",
-            vault,
-            stat: *stat,
-        }),
-        ServerMessage::Heartbeat => serde_json::to_vec(&WireHeartbeat { event: "heartbeat" }),
-    }
-    .map_err(|_| ProtocolError::InvalidJson)?;
+        } => encode_error_response(*id, *error, message, *current)?,
+        ServerMessage::Changed { vault, stat } => WireServerFrame {
+            id: None,
+            payload: Some(WireServerPayload::Changed(WireChangedEvent {
+                vault: vault.as_str().to_owned(),
+                stat: Some(WireVaultStat::from_domain(*stat)),
+            })),
+        },
+        ServerMessage::Heartbeat => WireServerFrame {
+            id: None,
+            payload: Some(WireServerPayload::Heartbeat(WireHeartbeatEvent {})),
+        },
+    };
 
-    finalize_encoded_line(encoded)
+    let payload = wire.encode_to_vec();
+    let _ = validate_header_len(payload.len())?;
+    Ok(payload)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Encode a [`ServerMessage`] as a length-prefixed binary frame header
+/// (`[4-byte big-endian u32 length][Protobuf ServerFrame]`).
+///
+/// # Errors
+/// Returns [`ProtocolError`] if any field violates `kpwm-sync-v1` invariants or framing bounds.
+pub fn encode_server_message(message: &ServerMessage) -> Result<Vec<u8>, ProtocolError> {
+    let payload = encode_server_message_payload(message)?;
+    frame_payload(&payload)
+}
 
-    #[test]
-    fn json_object_wrapper_reports_expected_type_for_non_objects() {
-        for bad in ["[]", r#"["hi"]"#, "null", "true", "42", r#""hi""#] {
-            let err = serde_json::from_str::<JsonObject<RawPing>>(bad).unwrap_err();
-            assert!(
-                err.to_string().contains("a JSON object"),
-                "unexpected error for {bad}: {err}"
-            );
+fn require_response_id(id: Option<u64>) -> Result<RequestId, ProtocolError> {
+    id.map(RequestId::new)
+        .ok_or(ProtocolError::InvalidResponseId)
+}
+
+fn require_no_event_id(id: Option<u64>) -> Result<(), ProtocolError> {
+    if id.is_some() {
+        return Err(ProtocolError::InvalidResponseId);
+    }
+    Ok(())
+}
+
+/// Strictly decode raw Protobuf `keepasswm.sync.v1.ServerFrame` payload bytes (after reading the
+/// 4-byte length prefix from the stream).
+///
+/// Enforces `1..=MAX_HEADER_BYTES`, valid Protobuf wire format and UTF-8, required `payload`
+/// `oneof`, `id` presence rules (required on non-error responses, optional on errors, forbidden
+/// on push events), and all domain invariants for `HelloOk`, `VaultStat`, `GetOk`, `Error`,
+/// and `Changed`.
+///
+/// # Errors
+/// Returns a static [`ProtocolError`] variant describing why the payload was rejected.
+pub fn decode_server_message_payload(payload: &[u8]) -> Result<ServerMessage, ProtocolError> {
+    let _ = validate_header_len(payload.len())?;
+    let raw = WireServerFrame::decode(payload).map_err(|_| ProtocolError::InvalidProtobuf)?;
+    let Some(body) = raw.payload else {
+        return Err(ProtocolError::UnknownMessageKind);
+    };
+
+    match body {
+        WireServerPayload::HelloOk(hello) => {
+            let id = require_response_id(raw.id)?;
+            if hello.protocol_version != PROTOCOL_VERSION {
+                return Err(ProtocolError::UnsupportedVersion);
+            }
+            validate_server_version(&hello.server_version)?;
+            let max_vault_bytes = BodyBytes::new(hello.max_vault_bytes)?;
+            validate_features(&hello.features)?;
+            Ok(ServerMessage::HelloOk {
+                id,
+                v: hello.protocol_version,
+                server_version: hello.server_version,
+                max_vault_bytes,
+                features: hello.features,
+            })
+        }
+        WireServerPayload::Pong(_) => {
+            let id = require_response_id(raw.id)?;
+            Ok(ServerMessage::Pong { id })
+        }
+        WireServerPayload::StatOk(stat_ok) => {
+            let id = require_response_id(raw.id)?;
+            let stat = stat_ok
+                .stat
+                .ok_or(ProtocolError::InvalidVaultStat)?
+                .try_into_domain()?;
+            Ok(ServerMessage::StatOk { id, stat })
+        }
+        WireServerPayload::UnsubscribeOk(_) => {
+            let id = require_response_id(raw.id)?;
+            Ok(ServerMessage::UnsubscribeOk { id })
+        }
+        WireServerPayload::GetOk(get_ok) => {
+            let id = require_response_id(raw.id)?;
+            let sha256 = VaultHash::from_slice(&get_ok.sha256)?;
+            let body_bytes = BodyBytes::new(get_ok.body_bytes)?;
+            if get_ok.size != body_bytes.get() {
+                return Err(ProtocolError::InconsistentBodySize);
+            }
+            Ok(ServerMessage::GetOk {
+                id,
+                sha256,
+                mtime: get_ok.mtime,
+                body_bytes,
+            })
+        }
+        WireServerPayload::Error(err) => decode_error_response(raw.id, err),
+        WireServerPayload::Changed(changed) => {
+            require_no_event_id(raw.id)?;
+            let vault = VaultName::parse(&changed.vault)?;
+            let stat = changed
+                .stat
+                .ok_or(ProtocolError::InvalidVaultStat)?
+                .try_into_domain()?;
+            Ok(ServerMessage::Changed { vault, stat })
+        }
+        WireServerPayload::Heartbeat(_) => {
+            require_no_event_id(raw.id)?;
+            Ok(ServerMessage::Heartbeat)
         }
     }
+}
 
-    #[test]
-    fn strict_json_visitors_report_expected_messages() {
-        let mut dup = false;
-        let mut de = serde_json::Deserializer::from_str("[]");
-        let err = TopLevelObjectSeed(&mut dup)
-            .deserialize(&mut de)
-            .unwrap_err();
-        assert!(
-            err.to_string().contains("a JSON object with unique keys"),
-            "unexpected top-level error: {err}"
-        );
-
-        let mut dup_val = false;
-        let mut de_val = serde_json::Deserializer::from_str("1.5");
-        let err_val = StrictValueSeed(&mut dup_val)
-            .deserialize(&mut de_val)
-            .unwrap_err();
-        assert!(
-            err_val
-                .to_string()
-                .contains("a non-float JSON value with unique object keys"),
-            "unexpected value error: {err_val}"
-        );
-    }
-
-    #[test]
-    fn verify_strict_json_object_detects_nested_duplicates_inside_arrays() {
-        assert_eq!(
-            verify_strict_json_object(r#"{"a":[{"k":1,"k":2}]}"#),
-            Err(ProtocolError::DuplicateKey)
-        );
-        assert_eq!(
-            verify_strict_json_object(r#"{"a":[{"k":1,"m":2}]}"#),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn finalize_encoded_line_enforces_control_bytes_and_exact_header_limit() {
-        assert_eq!(
-            finalize_encoded_line(Vec::new()),
-            Err(ProtocolError::InvalidFraming)
-        );
-        for forbidden in [0x00_u8, 0x09, 0x0A, 0x0D, 0x1F, 0x7F] {
-            assert_eq!(
-                finalize_encoded_line(vec![b'{', forbidden, b'}']),
-                Err(ProtocolError::InvalidFraming)
-            );
-        }
-
-        let max_payload = vec![b'a'; MAX_HEADER_BYTES - 1];
-        let encoded = finalize_encoded_line(max_payload).unwrap();
-        assert_eq!(encoded.len(), MAX_HEADER_BYTES);
-        assert_eq!(encoded.last(), Some(&b'\n'));
-
-        let over_payload = vec![b'a'; MAX_HEADER_BYTES];
-        assert_eq!(
-            finalize_encoded_line(over_payload),
-            Err(ProtocolError::HeaderTooLarge)
-        );
-    }
+/// Strictly decode a complete length-prefixed server message header frame
+/// (`[4-byte big-endian u32 length][Protobuf ServerFrame]`).
+///
+/// # Errors
+/// Returns a static [`ProtocolError`] variant if framing, Protobuf decoding, or validation fails.
+pub fn decode_server_message(frame: &[u8]) -> Result<ServerMessage, ProtocolError> {
+    let payload = unframe_payload(frame)?;
+    decode_server_message_payload(payload)
 }

@@ -3,11 +3,13 @@ mod tests {
     use std::collections::BTreeSet;
 
     use keepasswm_core_sync_protocol::{
-        BodyBytes, ClientRequest, ErrorCode, MAX_ERROR_MESSAGE_BYTES, MAX_FEATURE_NAME_BYTES,
-        MAX_FEATURES, MAX_HEADER_BYTES, MAX_SERVER_VERSION_BYTES, MAX_VAULT_BYTES,
-        MAX_VAULT_NAME_BYTES, MIN_KDBX_BYTES, PROTOCOL_VERSION, ProtocolError, RequestId,
-        ServerMessage, VaultHash, VaultName, VaultStat, encode_client_request_line,
-        encode_server_message_line, parse_client_request_line, parse_server_message_line,
+        BodyBytes, ClientRequest, ErrorCode, FRAME_PREFIX_LEN, MAX_ERROR_MESSAGE_BYTES,
+        MAX_FEATURE_NAME_BYTES, MAX_FEATURES, MAX_HEADER_BYTES, MAX_SERVER_VERSION_BYTES,
+        MAX_VAULT_BYTES, MAX_VAULT_NAME_BYTES, MIN_KDBX_BYTES, PROTOCOL_VERSION, ProtocolError,
+        RequestId, ServerMessage, VaultHash, VaultName, VaultStat, decode_client_request,
+        decode_client_request_payload, decode_frame_prefix, decode_server_message,
+        decode_server_message_payload, encode_client_request, encode_client_request_payload,
+        encode_frame_prefix, encode_server_message, encode_server_message_payload,
         validate_kdbx_header,
     };
     use proptest::prelude::*;
@@ -275,44 +277,67 @@ mod tests {
 
     proptest! {
         #[test]
-        fn prop_client_request_round_trips_and_obeys_framing(req in arb_client_request()) {
-            let wire = encode_client_request_line(&req).unwrap();
-            prop_assert!(wire.len() <= MAX_HEADER_BYTES);
-            let payload = wire.strip_suffix(b"\n").unwrap();
-            prop_assert!(!payload.is_empty());
-            prop_assert!(payload.iter().all(|&b| b >= 0x20 && b != 0x7F));
-
-            let decoded = parse_client_request_line(&wire).unwrap();
-            prop_assert_eq!(&decoded, &req);
-            prop_assert_eq!(decoded.id(), req.id());
-            prop_assert_eq!(decoded.body_bytes(), req.body_bytes());
-
-            // Removing trailing newline or injecting CRLF must always fail
-            prop_assert_eq!(parse_client_request_line(payload), Err(ProtocolError::InvalidFraming));
-            let mut crlf = payload.to_vec();
-            crlf.extend_from_slice(b"\r\n");
-            prop_assert_eq!(parse_client_request_line(&crlf), Err(ProtocolError::InvalidFraming));
+        fn prop_frame_prefix_round_trips_and_rejects_out_of_range(len in 1_usize..=MAX_HEADER_BYTES) {
+            let prefix = encode_frame_prefix(len).unwrap();
+            prop_assert_eq!(decode_frame_prefix(prefix), Ok(len));
+            prop_assert_eq!(u32::from_be_bytes(prefix), u32::try_from(len).unwrap());
         }
 
         #[test]
-        fn prop_server_message_round_trips_and_obeys_framing(msg in arb_server_message()) {
-            let wire = encode_server_message_line(&msg).unwrap();
-            prop_assert!(wire.len() <= MAX_HEADER_BYTES);
-            let payload = wire.strip_suffix(b"\n").unwrap();
+        fn prop_client_request_round_trips_and_obeys_binary_framing(req in arb_client_request()) {
+            let payload = encode_client_request_payload(&req).unwrap();
             prop_assert!(!payload.is_empty());
-            prop_assert!(payload.iter().all(|&b| b >= 0x20 && b != 0x7F));
+            prop_assert!(payload.len() <= MAX_HEADER_BYTES);
 
-            let decoded = parse_server_message_line(&wire).unwrap();
+            let framed = encode_client_request(&req).unwrap();
+            prop_assert_eq!(framed.len(), FRAME_PREFIX_LEN.checked_add(payload.len()).unwrap());
+            let prefix: [u8; FRAME_PREFIX_LEN] = framed[..FRAME_PREFIX_LEN].try_into().unwrap();
+            prop_assert_eq!(decode_frame_prefix(prefix), Ok(payload.len()));
+            prop_assert_eq!(&framed[FRAME_PREFIX_LEN..], payload.as_slice());
+
+            let decoded = decode_client_request(&framed).unwrap();
+            prop_assert_eq!(&decoded, &req);
+            prop_assert_eq!(decode_client_request_payload(&payload), Ok(req.clone()));
+            prop_assert_eq!(decoded.id(), req.id());
+            prop_assert_eq!(decoded.body_bytes(), req.body_bytes());
+
+            // Truncating 1 byte or appending 1 trailing byte must fail framing validation
+            prop_assert_eq!(
+                decode_client_request(&framed[..framed.len().checked_sub(1).unwrap()]),
+                Err(ProtocolError::InvalidFraming)
+            );
+            let mut extra = framed.clone();
+            extra.push(0x00);
+            prop_assert_eq!(decode_client_request(&extra), Err(ProtocolError::InvalidFraming));
+        }
+
+        #[test]
+        fn prop_server_message_round_trips_and_obeys_binary_framing(msg in arb_server_message()) {
+            let payload = encode_server_message_payload(&msg).unwrap();
+            prop_assert!(!payload.is_empty());
+            prop_assert!(payload.len() <= MAX_HEADER_BYTES);
+
+            let framed = encode_server_message(&msg).unwrap();
+            prop_assert_eq!(framed.len(), FRAME_PREFIX_LEN.checked_add(payload.len()).unwrap());
+            let prefix: [u8; FRAME_PREFIX_LEN] = framed[..FRAME_PREFIX_LEN].try_into().unwrap();
+            prop_assert_eq!(decode_frame_prefix(prefix), Ok(payload.len()));
+            prop_assert_eq!(&framed[FRAME_PREFIX_LEN..], payload.as_slice());
+
+            let decoded = decode_server_message(&framed).unwrap();
             prop_assert_eq!(&decoded, &msg);
+            prop_assert_eq!(decode_server_message_payload(&payload), Ok(msg.clone()));
             prop_assert_eq!(decoded.id(), msg.id());
             prop_assert_eq!(decoded.body_bytes(), msg.body_bytes());
             prop_assert_eq!(decoded.is_event(), msg.is_event());
 
-            // Removing trailing newline or injecting CRLF must always fail
-            prop_assert_eq!(parse_server_message_line(payload), Err(ProtocolError::InvalidFraming));
-            let mut crlf = payload.to_vec();
-            crlf.extend_from_slice(b"\r\n");
-            prop_assert_eq!(parse_server_message_line(&crlf), Err(ProtocolError::InvalidFraming));
+            // Truncating 1 byte or appending 1 trailing byte must fail framing validation
+            prop_assert_eq!(
+                decode_server_message(&framed[..framed.len().checked_sub(1).unwrap()]),
+                Err(ProtocolError::InvalidFraming)
+            );
+            let mut extra = framed.clone();
+            extra.push(0x00);
+            prop_assert_eq!(decode_server_message(&extra), Err(ProtocolError::InvalidFraming));
         }
 
         #[test]
@@ -338,20 +363,24 @@ mod tests {
         }
 
         #[test]
-        fn prop_vault_hash_round_trips_and_rejects_uppercase_or_wrong_len(
+        fn prop_vault_hash_round_trips_bytes_and_hex_and_rejects_invalid(
             hash in arb_vault_hash(),
             bad_pos in 0usize..64,
         ) {
+            prop_assert_eq!(VaultHash::from_slice(hash.as_bytes()), Ok(hash));
+            prop_assert_eq!(
+                VaultHash::from_slice(&hash.as_bytes()[..31]),
+                Err(ProtocolError::InvalidVaultHash)
+            );
+
             let hex = hash.to_hex_string();
             prop_assert_eq!(hex.len(), 64);
             prop_assert_eq!(VaultHash::parse_hex(&hex), Ok(hash));
 
-            // Truncated by 1 or extended by 1 must fail
             prop_assert_eq!(VaultHash::parse_hex(&hex[..63]), Err(ProtocolError::InvalidVaultHash));
             let extended = format!("{hex}0");
             prop_assert_eq!(VaultHash::parse_hex(&extended), Err(ProtocolError::InvalidVaultHash));
 
-            // Mutating any hex char to 'G' must fail
             let mut corrupted = hex.into_bytes();
             corrupted[bad_pos] = b'G';
             let corrupted_str = String::from_utf8(corrupted).unwrap();
@@ -383,16 +412,24 @@ mod tests {
         }
 
         #[test]
-        fn prop_arbitrary_bytes_never_panic_and_valid_parses_round_trip(
+        fn prop_arbitrary_bytes_never_panic_and_valid_decodes_round_trip(
             raw in prop::collection::vec(any::<u8>(), 0..=256),
         ) {
-            if let Ok(req) = parse_client_request_line(&raw) {
-                let reencoded = encode_client_request_line(&req).unwrap();
-                prop_assert_eq!(parse_client_request_line(&reencoded), Ok(req));
+            if let Ok(req) = decode_client_request(&raw) {
+                let reencoded = encode_client_request(&req).unwrap();
+                prop_assert_eq!(decode_client_request(&reencoded), Ok(req));
             }
-            if let Ok(msg) = parse_server_message_line(&raw) {
-                let reencoded = encode_server_message_line(&msg).unwrap();
-                prop_assert_eq!(parse_server_message_line(&reencoded), Ok(msg));
+            if let Ok(req) = decode_client_request_payload(&raw) {
+                let reencoded = encode_client_request_payload(&req).unwrap();
+                prop_assert_eq!(decode_client_request_payload(&reencoded), Ok(req));
+            }
+            if let Ok(msg) = decode_server_message(&raw) {
+                let reencoded = encode_server_message(&msg).unwrap();
+                prop_assert_eq!(decode_server_message(&reencoded), Ok(msg));
+            }
+            if let Ok(msg) = decode_server_message_payload(&raw) {
+                let reencoded = encode_server_message_payload(&msg).unwrap();
+                prop_assert_eq!(decode_server_message_payload(&reencoded), Ok(msg));
             }
             let _ = validate_kdbx_header(&raw);
         }
