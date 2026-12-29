@@ -322,9 +322,15 @@ mod tests {
         for bad_msg in [
             String::new(),
             "e".repeat(MAX_ERROR_MESSAGE_BYTES + 1),
+            "   ".to_owned(),
+            " leading".to_owned(),
+            "trailing ".to_owned(),
             "bad\nline".to_owned(),
             "bad\u{0000}nul".to_owned(),
+            "bad\u{007f}del".to_owned(),
             "bad\u{0085}nel".to_owned(),
+            "bad\u{202e}bidi".to_owned(),
+            "bad\u{2028}sep".to_owned(),
         ] {
             let msg = ServerMessage::Error {
                 id: None,
@@ -597,20 +603,34 @@ mod tests {
     #[test]
     fn client_and_server_reject_all_control_bytes_boundary() {
         for byte in 0x00_u8..=0x1F_u8 {
-            let mut line = b"{\"op\":\"ping\",\"id\":1}".to_vec();
-            line.push(byte);
-            line.push(b'\n');
+            let mut client_line = b"{\"op\":\"ping\",\"id\":1}".to_vec();
+            client_line.push(byte);
+            client_line.push(b'\n');
             assert_eq!(
-                parse_client_request_line(&line),
+                parse_client_request_line(&client_line),
                 Err(ProtocolError::InvalidFraming),
-                "control byte 0x{byte:02x} must be rejected"
+                "client control byte 0x{byte:02x} must be rejected"
+            );
+
+            let mut server_line = b"{\"event\":\"heartbeat\"}".to_vec();
+            server_line.push(byte);
+            server_line.push(b'\n');
+            assert_eq!(
+                parse_server_message_line(&server_line),
+                Err(ProtocolError::InvalidFraming),
+                "server control byte 0x{byte:02x} must be rejected"
             );
         }
         // Space 0x20 IS allowed as JSON whitespace
         assert!(parse_client_request_line(b"{\"op\":\"ping\",\"id\":1} \n").is_ok());
+        assert!(parse_server_message_line(b"{\"event\":\"heartbeat\"} \n").is_ok());
         // DEL 0x7F is rejected
         assert_eq!(
             parse_client_request_line(b"{\"op\":\"ping\",\"id\":1}\x7f\n"),
+            Err(ProtocolError::InvalidFraming)
+        );
+        assert_eq!(
+            parse_server_message_line(b"{\"event\":\"heartbeat\"}\x7f\n"),
             Err(ProtocolError::InvalidFraming)
         );
     }

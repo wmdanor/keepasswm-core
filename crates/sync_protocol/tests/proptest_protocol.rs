@@ -148,23 +148,27 @@ mod tests {
     }
 
     fn arb_error_message() -> impl Strategy<Value = String> {
-        let safe_char = prop_oneof![
-            proptest::char::range(' ', '~'),
-            Just('\u{00E9}'),
-            Just('\u{2014}'),
-        ];
-        prop::collection::vec(safe_char, 1..=80).prop_map(|chars| {
-            let mut s = String::new();
-            for ch in chars {
-                if s.len().saturating_add(ch.len_utf8()) <= MAX_ERROR_MESSAGE_BYTES {
-                    s.push(ch);
-                }
-            }
-            if s.is_empty() {
-                s.push('x');
-            }
-            s
-        })
+        let inner_char =
+            prop::sample::select((0x20_u8..=0x7E_u8).map(char::from).collect::<Vec<_>>());
+        let edge_char =
+            prop::sample::select((0x21_u8..=0x7E_u8).map(char::from).collect::<Vec<_>>());
+        prop_oneof![
+            edge_char.clone().prop_map(|c| c.to_string()),
+            (
+                edge_char.clone(),
+                prop::collection::vec(inner_char, 0..=(MAX_ERROR_MESSAGE_BYTES - 2)),
+                edge_char,
+            )
+                .prop_map(|(first, mid, last)| {
+                    let mut out = String::with_capacity(mid.len().saturating_add(2));
+                    out.push(first);
+                    for c in mid {
+                        out.push(c);
+                    }
+                    out.push(last);
+                    out
+                }),
+        ]
     }
 
     fn arb_non_conflict_error_code() -> impl Strategy<Value = ErrorCode> {

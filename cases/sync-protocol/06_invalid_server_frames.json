@@ -235,6 +235,150 @@
       "description": "Changed push event with traversal vault name.",
       "wire_line": "{\"event\":\"changed\",\"vault\":\"../a.kdbx\",\"stat\":{\"exists\":false,\"sha256\":null,\"size\":0,\"mtime\":0}}\n",
       "expected_error": "invalid_vault_name"
+    },
+    {
+      "id": "changed_invalid_stat",
+      "description": "Changed push event with inconsistent VaultStat.",
+      "wire_line": "{\"event\":\"changed\",\"vault\":\"a.kdbx\",\"stat\":{\"exists\":false,\"sha256\":null,\"size\":1,\"mtime\":0}}\n",
+      "expected_error": "invalid_vault_stat"
+    },
+    {
+      "id": "double_trailing_newline",
+      "description": "Embedded LF before terminating newline on server frame.",
+      "wire_line": "{\"event\":\"heartbeat\"}\n\n",
+      "expected_error": "invalid_framing"
+    },
+    {
+      "id": "bare_cr_inside_line",
+      "description": "Bare carriage return inside server frame.",
+      "wire_line": "{\"event\":\r\"heartbeat\"}\n",
+      "expected_error": "invalid_framing"
+    },
+    {
+      "id": "nul_byte_in_line",
+      "description": "Raw NUL byte in server frame.",
+      "wire_hex": "7b226576656e74223a22686561727462656174227d000a",
+      "expected_error": "invalid_framing"
+    },
+    {
+      "id": "tab_control_byte",
+      "description": "Raw ASCII tab in server frame.",
+      "wire_line": "{\"event\":\t\"heartbeat\"}\n",
+      "expected_error": "invalid_framing"
+    },
+    {
+      "id": "del_control_byte",
+      "description": "Raw ASCII DEL (0x7F) in server frame.",
+      "wire_hex": "7b226576656e74223a22686561727462656174227d7f0a",
+      "expected_error": "invalid_framing"
+    },
+    {
+      "id": "utf8_bom_prefix",
+      "description": "UTF-8 BOM preceding server JSON object.",
+      "wire_hex": "efbbbf7b226576656e74223a22686561727462656174227d0a",
+      "expected_error": "invalid_json"
+    },
+    {
+      "id": "trailing_garbage",
+      "description": "Trailing non-JSON bytes after server object.",
+      "wire_line": "{\"event\":\"heartbeat\"} trailing\n",
+      "expected_error": "invalid_json"
+    },
+    {
+      "id": "two_json_objects_one_line",
+      "description": "Two concatenated server JSON objects on one line.",
+      "wire_line": "{\"event\":\"heartbeat\"}{\"event\":\"heartbeat\"}\n",
+      "expected_error": "invalid_json"
+    },
+    {
+      "id": "duplicate_key_nested_unicode_escaped",
+      "description": "Nested duplicate key inside VaultStat disguised via Unicode escape.",
+      "wire_line": "{\"id\":1,\"ok\":true,\"type\":\"stat\",\"stat\":{\"exists\":false,\"\\u0065xists\":false,\"sha256\":null,\"size\":0,\"mtime\":0}}\n",
+      "expected_error": "duplicate_key"
+    },
+    {
+      "id": "float_whole_number_id",
+      "description": "JSON float 1.0 in server response id field.",
+      "wire_line": "{\"id\":1.0,\"ok\":true,\"type\":\"pong\"}\n",
+      "expected_error": "invalid_json"
+    },
+    {
+      "id": "float_exponent_id",
+      "description": "JSON float 1e0 in server response id field.",
+      "wire_line": "{\"id\":1e0,\"ok\":true,\"type\":\"pong\"}\n",
+      "expected_error": "invalid_json"
+    },
+    {
+      "id": "negative_zero_mtime",
+      "description": "JSON negative zero (-0) in VaultStat mtime field.",
+      "wire_line": "{\"id\":1,\"ok\":true,\"type\":\"stat\",\"stat\":{\"exists\":false,\"sha256\":null,\"size\":0,\"mtime\":-0}}\n",
+      "expected_error": "invalid_json"
+    },
+    {
+      "id": "hello_ok_leading_space_server_version",
+      "description": "HelloOk with leading space in server_version.",
+      "wire_line": "{\"id\":1,\"ok\":true,\"type\":\"hello\",\"v\":1,\"server_version\":\" syncd/0.1\",\"max_vault_bytes\":67108864,\"features\":[]}\n",
+      "expected_error": "invalid_server_version"
+    },
+    {
+      "id": "hello_ok_trailing_space_server_version",
+      "description": "HelloOk with trailing space in server_version.",
+      "wire_line": "{\"id\":1,\"ok\":true,\"type\":\"hello\",\"v\":1,\"server_version\":\"syncd/0.1 \",\"max_vault_bytes\":67108864,\"features\":[]}\n",
+      "expected_error": "invalid_server_version"
+    },
+    {
+      "id": "get_ok_invalid_sha256",
+      "description": "GetOk with non-hex sha256 value.",
+      "wire_line": "{\"id\":4,\"ok\":true,\"type\":\"get\",\"sha256\":\"INVALID\",\"size\":12,\"mtime\":0,\"body_bytes\":12}\n",
+      "expected_error": "invalid_vault_hash"
+    },
+    {
+      "id": "stat_ok_invalid_sha256",
+      "description": "StatOk with invalid sha256 value.",
+      "wire_line": "{\"id\":4,\"ok\":true,\"type\":\"stat\",\"stat\":{\"exists\":true,\"sha256\":\"INVALID\",\"size\":12,\"mtime\":0}}\n",
+      "expected_error": "invalid_vault_hash"
+    },
+    {
+      "id": "error_conflict_null_current",
+      "description": "Conflict error with explicit current: null instead of VaultStat object.",
+      "wire_line": "{\"id\":5,\"ok\":false,\"error\":\"conflict\",\"message\":\"hash mismatch\",\"current\":null}\n",
+      "expected_error": "invalid_error_payload"
+    },
+    {
+      "id": "error_non_conflict_null_current",
+      "description": "Non-conflict error with explicit current: null (must omit current).",
+      "wire_line": "{\"id\":5,\"ok\":false,\"error\":\"not_found\",\"message\":\"missing\",\"current\":null}\n",
+      "expected_error": "invalid_error_payload"
+    },
+    {
+      "id": "error_whitespace_only_message",
+      "description": "Error response with whitespace-only message.",
+      "wire_line": "{\"id\":1,\"ok\":false,\"error\":\"bad_request\",\"message\":\"   \"}\n",
+      "expected_error": "invalid_error_message"
+    },
+    {
+      "id": "error_leading_space_message",
+      "description": "Error response with leading space in message.",
+      "wire_line": "{\"id\":1,\"ok\":false,\"error\":\"bad_request\",\"message\":\" bad request\"}\n",
+      "expected_error": "invalid_error_message"
+    },
+    {
+      "id": "error_c1_control_in_message",
+      "description": "Error response containing C1 control character U+0085 (NEL).",
+      "wire_line": "{\"id\":1,\"ok\":false,\"error\":\"bad_request\",\"message\":\"bad\\u0085line\"}\n",
+      "expected_error": "invalid_error_message"
+    },
+    {
+      "id": "error_bidi_override_in_message",
+      "description": "Error response containing Unicode right-to-left override U+202E.",
+      "wire_line": "{\"id\":1,\"ok\":false,\"error\":\"bad_request\",\"message\":\"bad\\u202erequest\"}\n",
+      "expected_error": "invalid_error_message"
+    },
+    {
+      "id": "error_line_separator_in_message",
+      "description": "Error response containing Unicode line separator U+2028.",
+      "wire_line": "{\"id\":1,\"ok\":false,\"error\":\"bad_request\",\"message\":\"bad\\u2028request\"}\n",
+      "expected_error": "invalid_error_message"
     }
   ]
 }

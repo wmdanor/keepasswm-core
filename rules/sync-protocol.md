@@ -32,7 +32,7 @@
 | `MAX_SERVER_VERSION_BYTES` | `64` | Maximum byte length of `HelloOk.server_version`. |
 | `MAX_FEATURES` | `32` | Maximum number of feature identifiers in `HelloOk.features`. |
 | `MAX_FEATURE_NAME_BYTES` | `64` | Maximum byte length of each feature identifier in `HelloOk.features`. |
-| `MAX_ERROR_MESSAGE_BYTES` | `256` | Maximum UTF-8 byte length of `Error.message`. |
+| `MAX_ERROR_MESSAGE_BYTES` | `256` | Maximum printable ASCII byte length of `Error.message`. |
 
 ---
 
@@ -57,7 +57,7 @@ Every message on the stdin/stdout stream is a **frame** consisting of:
    - All other frames have no binary body.
 
 ### Stream Desynchronization Safety (Mandatory)
-- If the server rejects a client `put` request **before** reading its `body_bytes` payload (for example, `header_too_large`, `invalid_framing`, `bad_request`, `too_large`, or `invalid_vault_name` on a `put` header), or encounters a truncated body / EOF before `body_bytes` bytes arrive, the server MUST emit its error frame (if framing allows) and **immediately close the connection**. It MUST NEVER continue reading from the stream, because unread binary vault bytes would otherwise be misinterpreted as subsequent JSON header lines.
+- If the server rejects a client `put` request on **any** error **before** reading its `body_bytes` payload (including `header_too_large`, `invalid_framing`, `bad_request`, `too_large`, `invalid_kdbx` for `body_bytes < MIN_KDBX_BYTES`, or `invalid_vault_name` on a `put` header), or encounters a truncated body / EOF before `body_bytes` bytes arrive, the server MUST emit its error frame (if framing allows) and **immediately close the connection**. It MUST NEVER continue reading from the stream, because unread binary vault bytes would otherwise be misinterpreted as subsequent JSON header lines.
 - Similarly, if a client receives a malformed `GetOk` header or EOF before `body_bytes` raw bytes arrive, the client MUST abort the operation and close the SSH session.
 
 ---
@@ -262,7 +262,7 @@ When a `put` compare-and-swap fails (`error: "conflict"`):
 - `"ok"` MUST be `false`.
 - `"type"` and `"event"` MUST NOT be present.
 - `"error"` MUST be one of the 8 `ErrorCode` values below.
-- `"message"` MUST be `1..=256` UTF-8 bytes containing no Unicode control characters (`char::is_control`), and MUST NEVER contain vault secrets or raw binary data.
+- `"message"` MUST be `1..=256` printable ASCII bytes (`0x20..=0x7E`), with no leading or trailing space (preventing empty/blank messages, control characters, Unicode bidi overrides, and Unicode line separators), and MUST NEVER contain vault secrets or raw binary data.
 - `"current"` MUST be present (a valid `VaultStat` object) if and only if `"error"` is `"conflict"`. On all other error codes, `"current"` MUST be omitted.
 
 #### `ErrorCode` Catalog (`snake_case`)

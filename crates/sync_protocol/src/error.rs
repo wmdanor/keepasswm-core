@@ -87,7 +87,7 @@ pub enum ProtocolError {
     InvalidServerVersion,
     /// `HelloOk` `features` exceeded limits, contained duplicates, or had an invalid name.
     InvalidFeatureList,
-    /// `Error` `message` was empty, too long, or contained Unicode control characters.
+    /// `Error` `message` failed printable-ASCII length or whitespace validation.
     InvalidErrorMessage,
     /// `Error` `current` field did not match the `ErrorCode::Conflict` presence requirement.
     InvalidErrorPayload,

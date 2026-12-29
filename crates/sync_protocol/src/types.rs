@@ -35,7 +35,7 @@ pub const MAX_FEATURES: usize = 32;
 /// Maximum ASCII byte length of a single feature identifier in `HelloOk::features`.
 pub const MAX_FEATURE_NAME_BYTES: usize = 64;
 
-/// Maximum UTF-8 byte length of `ServerMessage::Error::message`.
+/// Maximum printable ASCII byte length of `ServerMessage::Error::message`.
 pub const MAX_ERROR_MESSAGE_BYTES: usize = 256;
 
 /// `KeePass` primary file signature bytes (`0x9AA2D903` little-endian).
@@ -268,6 +268,10 @@ impl<'de> Deserialize<'de> for BodyBytes {
 ///
 /// The wire invariant (`exists == false => sha256 == null && size == 0 && mtime == 0`;
 /// `exists == true => sha256 != null`) is enforced by construction.
+///
+/// Untrusted wire frames must always be decoded through [`crate::parse_client_request_line`]
+/// or [`crate::parse_server_message_line`] so framing, duplicate-key, and float checks run
+/// before domain deserialization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VaultStat {
     /// Vault does not currently exist on the server.
@@ -526,7 +530,7 @@ pub enum ServerMessage {
         id: Option<RequestId>,
         /// Machine-readable `snake_case` error code.
         error: ErrorCode,
-        /// Bounded human-readable static error description (`1..=256` UTF-8 bytes, no control chars).
+        /// Bounded printable ASCII static error description (`1..=256` bytes, no leading/trailing space).
         message: String,
         /// Winning server vault state; present if and only if `error == ErrorCode::Conflict`.
         current: Option<VaultStat>,
@@ -614,14 +618,17 @@ pub const fn validate_kdbx_header(bytes: &[u8]) -> Result<(), ProtocolError> {
     }
 }
 
-pub(crate) fn validate_server_version(raw: &str) -> Result<(), ProtocolError> {
+fn is_trimmed_printable_ascii(raw: &str, max_bytes: usize) -> bool {
     let bytes = raw.as_bytes();
-    if bytes.is_empty()
-        || bytes.len() > MAX_SERVER_VERSION_BYTES
-        || bytes.starts_with(b" ")
-        || bytes.ends_with(b" ")
-        || !bytes.iter().all(|b| (0x20..=0x7E).contains(b))
-    {
+    !bytes.is_empty()
+        && bytes.len() <= max_bytes
+        && !bytes.starts_with(b" ")
+        && !bytes.ends_with(b" ")
+        && bytes.iter().all(|b| (0x20..=0x7E).contains(b))
+}
+
+pub(crate) fn validate_server_version(raw: &str) -> Result<(), ProtocolError> {
+    if !is_trimmed_printable_ascii(raw, MAX_SERVER_VERSION_BYTES) {
         return Err(ProtocolError::InvalidServerVersion);
     }
     Ok(())
@@ -651,7 +658,7 @@ pub(crate) fn validate_features(features: &[String]) -> Result<(), ProtocolError
 }
 
 pub(crate) fn validate_error_message(raw: &str) -> Result<(), ProtocolError> {
-    if raw.is_empty() || raw.len() > MAX_ERROR_MESSAGE_BYTES || raw.chars().any(char::is_control) {
+    if !is_trimmed_printable_ascii(raw, MAX_ERROR_MESSAGE_BYTES) {
         return Err(ProtocolError::InvalidErrorMessage);
     }
     Ok(())

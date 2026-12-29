@@ -890,8 +890,19 @@ def _check_valid_wire_line(value: Any, ctx: str) -> dict[str, Any]:
             obj[k] = v
         return obj
 
+    def reject_float(token: str) -> Any:
+        raise ValidationError(f"{ctx}: floating-point JSON number {token!r} is forbidden")
+
+    def reject_constant(token: str) -> Any:
+        raise ValidationError(f"{ctx}: non-standard JSON constant {token!r} is forbidden")
+
     try:
-        parsed = json.loads(payload.decode("utf-8"), object_pairs_hook=no_dup_pairs)
+        parsed = json.loads(
+            payload.decode("utf-8"),
+            object_pairs_hook=no_dup_pairs,
+            parse_float=reject_float,
+            parse_constant=reject_constant,
+        )
     except json.JSONDecodeError as exc:
         raise ValidationError(f"{ctx}: invalid JSON: {exc}") from exc
     if not isinstance(parsed, dict):
@@ -956,6 +967,28 @@ def _check_invalid_frame_input(vec: dict[str, Any], allowed_errors: frozenset[st
             )
 
 
+def _derive_server_kind(parsed: dict[str, Any], ctx: str) -> str:
+    if "event" in parsed:
+        event = parsed["event"]
+        if event in ("changed", "heartbeat"):
+            return event
+        raise ValidationError(f"{ctx}: unexpected server event {event!r}")
+    if parsed.get("ok") is False:
+        return "error"
+    if parsed.get("ok") is True:
+        resp_type = parsed.get("type")
+        kind_map = {
+            "hello": "hello_ok",
+            "pong": "pong",
+            "stat": "stat_ok",
+            "unsubscribe": "unsubscribe_ok",
+            "get": "get_ok",
+        }
+        if resp_type in kind_map:
+            return kind_map[resp_type]
+    raise ValidationError(f"{ctx}: cannot determine server message kind from wire object")
+
+
 def validate_sync_protocol_cases() -> tuple[int, int]:
     if not SYNC_PROTOCOL_CASES_DIR.is_dir():
         raise ValidationError(f"missing directory {SYNC_PROTOCOL_CASES_DIR}")
@@ -1011,13 +1044,25 @@ def validate_sync_protocol_cases() -> tuple[int, int]:
                     },
                     ctx,
                 )
-                _check_valid_wire_line(vec["wire_line"], f"{ctx}.wire_line")
-                _check_valid_wire_line(vec["canonical_line"], f"{ctx}.canonical_line")
+                wire_obj = _check_valid_wire_line(vec["wire_line"], f"{ctx}.wire_line")
+                canon_obj = _check_valid_wire_line(vec["canonical_line"], f"{ctx}.canonical_line")
+                if wire_obj != canon_obj:
+                    raise ValidationError(f"{ctx}: wire_line and canonical_line JSON objects differ")
                 if vec["expected_op"] not in SYNC_PROTOCOL_OPS:
                     raise ValidationError(f"{ctx}.expected_op: invalid op {vec['expected_op']!r}")
                 if not _is_int(vec["expected_id"]) or vec["expected_id"] < 0 or vec["expected_id"] > U64_MAX:
                     raise ValidationError(f"{ctx}.expected_id: must be uint64")
-                _check_optional_body_bytes(vec["expected_body_bytes"], f"{ctx}.expected_body_bytes")
+                exp_body = _check_optional_body_bytes(
+                    vec["expected_body_bytes"], f"{ctx}.expected_body_bytes"
+                )
+                if wire_obj.get("op") != vec["expected_op"]:
+                    raise ValidationError(f"{ctx}: expected_op does not match wire_line.op")
+                if wire_obj.get("id") != vec["expected_id"]:
+                    raise ValidationError(f"{ctx}: expected_id does not match wire_line.id")
+                if wire_obj.get("body_bytes") != exp_body:
+                    raise ValidationError(
+                        f"{ctx}: expected_body_bytes does not match wire_line.body_bytes"
+                    )
             elif kind == "valid_server_messages":
                 _require_exact_keys(
                     vec,
@@ -1032,14 +1077,26 @@ def validate_sync_protocol_cases() -> tuple[int, int]:
                     },
                     ctx,
                 )
-                _check_valid_wire_line(vec["wire_line"], f"{ctx}.wire_line")
-                _check_valid_wire_line(vec["canonical_line"], f"{ctx}.canonical_line")
+                wire_obj = _check_valid_wire_line(vec["wire_line"], f"{ctx}.wire_line")
+                canon_obj = _check_valid_wire_line(vec["canonical_line"], f"{ctx}.canonical_line")
+                if wire_obj != canon_obj:
+                    raise ValidationError(f"{ctx}: wire_line and canonical_line JSON objects differ")
                 if vec["expected_kind"] not in SYNC_PROTOCOL_SERVER_KINDS:
                     raise ValidationError(
                         f"{ctx}.expected_kind: invalid kind {vec['expected_kind']!r}"
                     )
-                _check_optional_u64(vec["expected_id"], f"{ctx}.expected_id")
-                _check_optional_body_bytes(vec["expected_body_bytes"], f"{ctx}.expected_body_bytes")
+                exp_id = _check_optional_u64(vec["expected_id"], f"{ctx}.expected_id")
+                exp_body = _check_optional_body_bytes(
+                    vec["expected_body_bytes"], f"{ctx}.expected_body_bytes"
+                )
+                if _derive_server_kind(wire_obj, f"{ctx}.wire_line") != vec["expected_kind"]:
+                    raise ValidationError(f"{ctx}: expected_kind does not match wire_line")
+                if wire_obj.get("id") != exp_id:
+                    raise ValidationError(f"{ctx}: expected_id does not match wire_line.id")
+                if wire_obj.get("body_bytes") != exp_body:
+                    raise ValidationError(
+                        f"{ctx}: expected_body_bytes does not match wire_line.body_bytes"
+                    )
             elif kind in ("invalid_vault_names", "invalid_hashes"):
                 _require_exact_keys(vec, {"id", "description", "value"}, ctx)
                 if not isinstance(vec["value"], str):

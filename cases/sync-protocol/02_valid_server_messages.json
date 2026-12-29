@@ -183,6 +183,15 @@
       "expected_kind": "heartbeat",
       "expected_id": null,
       "expected_body_bytes": null
+    },
+    {
+      "id": "pong_max_safe_id_spaced",
+      "description": "Pong response with max IEEE-754 safe RequestId (2^53 - 1) and ASCII 0x20 spacing.",
+      "wire_line": "{ \"type\" : \"pong\" , \"ok\" : true , \"id\" : 9007199254740991 }\n",
+      "canonical_line": "{\"id\":9007199254740991,\"ok\":true,\"type\":\"pong\"}\n",
+      "expected_kind": "pong",
+      "expected_id": 9007199254740991,
+      "expected_body_bytes": null
     }
   ]
 }

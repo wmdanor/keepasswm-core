@@ -187,6 +187,24 @@
       "description": "Stat request targeting hidden backups folder.",
       "wire_line": "{\"op\":\"stat\",\"id\":3,\"vault\":\".backups/a.kdbx\"}\n",
       "expected_error": "invalid_vault_name"
+    },
+    {
+      "id": "float_whole_number_id",
+      "description": "JSON float with .0 fractional part in id field.",
+      "wire_line": "{\"op\":\"ping\",\"id\":1.0}\n",
+      "expected_error": "invalid_json"
+    },
+    {
+      "id": "float_exponent_id",
+      "description": "JSON number in exponent notation (1e0) in id field.",
+      "wire_line": "{\"op\":\"ping\",\"id\":1e0}\n",
+      "expected_error": "invalid_json"
+    },
+    {
+      "id": "negative_zero_id",
+      "description": "JSON negative zero (-0) in id field.",
+      "wire_line": "{\"op\":\"ping\",\"id\":-0}\n",
+      "expected_error": "invalid_json"
     }
   ]
 }
