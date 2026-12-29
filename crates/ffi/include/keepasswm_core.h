@@ -31,6 +31,19 @@ typedef int32_t kpwm_status_t;
 /**
  * Execute a core operation with a UTF-8 JSON request and return a UTF-8 JSON response.
  *
+ * Supported v1 operations (`rules: 1`, also discoverable via kpwm_core_version()):
+ *   - "core.ping"                  : Echo smoke test
+ *   - "merge.plan"                 : Entry/history/tombstone database merge planner
+ *   - "sync.encode_client_request" : Encode a kpwm-sync-v1 ClientRequest to base64 framed Protobuf
+ *   - "sync.decode_server_payload" : Decode a base64 unframed kpwm-sync-v1 ServerFrame payload
+ *   - "sync.decode_server_frame"   : Decode a base64 length-prefixed kpwm-sync-v1 ServerFrame
+ *   - "sync.validate_vault_name"   : Validate a kpwm-sync-v1 flat .kdbx vault filename
+ *   - "sync.validate_kdbx_header"  : Validate leading KDBX binary magic header bytes (base64)
+ *
+ * For all sync.* operations, 64-bit integers (u64/i64) are passed and returned as canonical
+ * base-10 ASCII strings to preserve exact precision across all JSON runtimes, binary buffers use
+ * strict RFC 4648 standard Base64, and SHA-256 digests use 64-char lowercase ASCII hex.
+ *
  * Parameters:
  *   input_ptr - Pointer to UTF-8 JSON request bytes (must be non-NULL).
  *   input_len - Length of input_ptr in bytes (must be in 1..=KPWM_MAX_INPUT_BYTES).
