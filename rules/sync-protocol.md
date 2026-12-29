@@ -14,7 +14,7 @@
 
 - **Transport security delegated to OpenSSH:** `sshd` provides 100% of transport confidentiality, integrity, and per-device public-key authentication. The sync server runs under a locked-down SSH user (`ForceCommand /usr/local/bin/keepasswm-syncd`, no shell, no SFTP, no port forwarding) reachable strictly over LAN or private VPN/mesh.
 - **Zero-knowledge server:** The server never receives master passwords, key files, or decrypted entry data. It handles only opaque encrypted `.kdbx` ciphertext bytes, raw 32-byte SHA-256 digests of ciphertext bytes, vault filenames, sizes, and modification timestamps. Entry merging remains exclusively on clients via `merge.plan`.
-- **Proven cross-platform Protobuf schema:** `proto/sync_v1.proto` is the single source of truth shared across Rust (`crates/sync_protocol` via `prost`), C++ Desktop (`libprotobuf`), and C# Android (`Google.Protobuf`). All three implementations are verified against canonical hex wire vectors in `cases/sync-protocol/` and real `protoc --encode` / `protoc --decode` interoperability tests.
+- **Proven cross-platform Protobuf schema:** `proto/sync_v1.proto` is the canonical wire contract, implemented once in pure Rust (`crates/sync_protocol` via `prost`) and shared across the server (`keepasswm-syncd`), C++ Desktop, and C# Android through the versioned `keepasswm-core` C ABI (`crates/ffi` `sync.*` operations) with zero extra native Protobuf runtime dependencies. The implementation is verified against canonical hex wire vectors in `cases/sync-protocol/` and real `protoc --encode` / `protoc --decode` interoperability tests.
 - **Pure and deterministic protocol crate:** `crates/sync_protocol` performs no filesystem I/O, networking, clock reads, randomness, logging, or global mutable state (`#![forbid(unsafe_code)]`), and requires no `build.rs` / `protoc` invocation during Rust compilation (preserving clean `musl` and Android NDK cross-builds). Identical inputs always produce byte-for-byte identical outputs.
 - **No secret/input reflection in errors:** Static error descriptions in `ProtocolError` and server `ErrorResponse.message` values must never echo raw vault bytes, untrusted paths, or sensitive data.
 - **Plain SFTP fallback:** Standard SSH/SFTP servers without `keepasswm-syncd` remain supported separately by clients.
@@ -79,7 +79,7 @@ A vault filename identifying a single `.kdbx` file in the server's flat vault di
 - For human display, diagnostics, and shared test fixtures, `VaultHash` formats as and parses from canonical 64-character lowercase ASCII hexadecimal (`^[0-9a-f]{64}$`); uppercase hex, wrong length, `0x` prefixes, and non-hex characters are rejected with `InvalidVaultHash`.
 
 ### 4.3 `RequestId`
-- Client-chosen unsigned 64-bit integer (`u64` / Protobuf `uint64`) echoed verbatim in server responses across the full `0..=18_446_744_073_709_551_615` (`u64::MAX`) range (losslessly represented in Rust, C++ `libprotobuf`, and C# `Google.Protobuf`).
+- Client-chosen unsigned 64-bit integer (`u64` / Protobuf `uint64`) echoed verbatim in server responses across the full `0..=18_446_744_073_709_551_615` (`u64::MAX`) range (losslessly represented in Rust and as canonical base-10 ASCII strings across the `keepasswm-core` C FFI JSON boundary).
 - Unsolicited server push events (`ChangedEvent`, `HeartbeatEvent`) MUST omit `ServerFrame.id`.
 
 ### 4.4 `BodyBytes`

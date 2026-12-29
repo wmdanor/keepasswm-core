@@ -1,6 +1,7 @@
 #![deny(unsafe_code)]
 
 mod protocol;
+mod sync;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
@@ -220,11 +221,21 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(parsed["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(parsed["abi"], 1);
-        assert_eq!(parsed["operations"].as_array().unwrap().len(), 2);
-        assert_eq!(parsed["operations"][0]["op"], "core.ping");
-        assert_eq!(parsed["operations"][0]["rules"], serde_json::json!([1]));
-        assert_eq!(parsed["operations"][1]["op"], "merge.plan");
-        assert_eq!(parsed["operations"][1]["rules"], serde_json::json!([1]));
+        let ops = parsed["operations"].as_array().unwrap();
+        assert_eq!(ops.len(), 7);
+        let expected_ops = [
+            "core.ping",
+            "merge.plan",
+            "sync.encode_client_request",
+            "sync.decode_server_payload",
+            "sync.decode_server_frame",
+            "sync.validate_vault_name",
+            "sync.validate_kdbx_header",
+        ];
+        for (idx, op) in expected_ops.iter().enumerate() {
+            assert_eq!(ops[idx]["op"], *op);
+            assert_eq!(ops[idx]["rules"], serde_json::json!([1]));
+        }
     }
 
     #[test]
@@ -725,6 +736,531 @@ mod tests {
 
         for handle in handles {
             handle.join().unwrap();
+        }
+    }
+
+    fn call_json(req: &str) -> (i32, Option<serde_json::Value>) {
+        let mut out_ptr: *mut u8 = ptr::dangling_mut();
+        let mut out_len: usize = 99;
+        // SAFETY: `req` bytes and out-param locals are valid for this call.
+        let status =
+            unsafe { kpwm_core_call(req.as_ptr(), req.len(), &raw mut out_ptr, &raw mut out_len) };
+        if status != KPWM_STATUS_OK {
+            assert!(out_ptr.is_null());
+            assert_eq!(out_len, 0);
+            return (status, None);
+        }
+        let text = take_output(out_ptr, out_len);
+        (status, Some(serde_json::from_str(&text).unwrap()))
+    }
+
+    fn assert_encode_client_request(
+        input: &serde_json::Value,
+        expected: &keepasswm_core_sync_protocol::ClientRequest,
+    ) {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::STANDARD;
+        use keepasswm_core_sync_protocol::decode_client_request;
+
+        let req = serde_json::json!({
+            "op": "sync.encode_client_request",
+            "rules": 1,
+            "input": input
+        })
+        .to_string();
+        let (status, resp) = call_json(&req);
+        assert_eq!(status, KPWM_STATUS_OK);
+        let resp = resp.unwrap();
+        assert_eq!(resp["op"], "sync.encode_client_request");
+        assert_eq!(resp["rules"], 1);
+        assert_eq!(resp["output"]["ok"], true);
+        let frame_bytes = STANDARD
+            .decode(resp["output"]["frame_b64"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(&decode_client_request(&frame_bytes).unwrap(), expected);
+    }
+
+    #[test]
+    fn sync_encode_client_request_covers_all_variants_and_boundaries() {
+        use keepasswm_core_sync_protocol::{
+            BodyBytes, ClientRequest, RequestId, VaultHash, VaultName,
+        };
+
+        let hash_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let hash = VaultHash::parse_hex(hash_hex).unwrap();
+        let v = |s: &str| VaultName::parse(s).unwrap();
+
+        assert_encode_client_request(
+            &serde_json::json!({ "op": "hello", "id": "1", "protocol_version": 1 }),
+            &ClientRequest::Hello {
+                id: RequestId::new(1),
+                v: 1,
+            },
+        );
+        assert_encode_client_request(
+            &serde_json::json!({ "op": "ping", "id": "0" }),
+            &ClientRequest::Ping {
+                id: RequestId::new(0),
+            },
+        );
+        assert_encode_client_request(
+            &serde_json::json!({ "op": "ping", "id": "18446744073709551615" }),
+            &ClientRequest::Ping {
+                id: RequestId::new(u64::MAX),
+            },
+        );
+        assert_encode_client_request(
+            &serde_json::json!({ "op": "stat", "id": "3", "vault": "a.kdbx" }),
+            &ClientRequest::Stat {
+                id: RequestId::new(3),
+                vault: v("a.kdbx"),
+            },
+        );
+        assert_encode_client_request(
+            &serde_json::json!({ "op": "get", "id": "4", "vault": "personal.kdbx" }),
+            &ClientRequest::Get {
+                id: RequestId::new(4),
+                vault: v("personal.kdbx"),
+            },
+        );
+        assert_encode_client_request(
+            &serde_json::json!({ "op": "put", "id": "5", "vault": "personal.kdbx", "body_bytes": "12" }),
+            &ClientRequest::Put {
+                id: RequestId::new(5),
+                vault: v("personal.kdbx"),
+                expected_sha256: None,
+                body_bytes: BodyBytes::MIN,
+            },
+        );
+        assert_encode_client_request(
+            &serde_json::json!({ "op": "put", "id": "6", "vault": "personal.kdbx", "expected_sha256": null, "body_bytes": "12" }),
+            &ClientRequest::Put {
+                id: RequestId::new(6),
+                vault: v("personal.kdbx"),
+                expected_sha256: None,
+                body_bytes: BodyBytes::MIN,
+            },
+        );
+        assert_encode_client_request(
+            &serde_json::json!({ "op": "put", "id": "7", "vault": "work.vault.kdbx", "expected_sha256": hash_hex, "body_bytes": "67108864" }),
+            &ClientRequest::Put {
+                id: RequestId::new(7),
+                vault: v("work.vault.kdbx"),
+                expected_sha256: Some(hash),
+                body_bytes: BodyBytes::MAX,
+            },
+        );
+        assert_encode_client_request(
+            &serde_json::json!({ "op": "subscribe", "id": "8", "vault": "personal.kdbx" }),
+            &ClientRequest::Subscribe {
+                id: RequestId::new(8),
+                vault: v("personal.kdbx"),
+            },
+        );
+        assert_encode_client_request(
+            &serde_json::json!({ "op": "unsubscribe", "id": "9", "vault": "personal.kdbx" }),
+            &ClientRequest::Unsubscribe {
+                id: RequestId::new(9),
+                vault: v("personal.kdbx"),
+            },
+        );
+    }
+
+    #[test]
+    fn sync_encode_client_request_returns_domain_errors() {
+        let domain_error_cases = [
+            (
+                serde_json::json!({ "op": "stat", "id": "1", "vault": "../secret.kdbx" }),
+                "invalid_vault_name",
+            ),
+            (
+                serde_json::json!({ "op": "get", "id": "1", "vault": ".hidden.kdbx" }),
+                "invalid_vault_name",
+            ),
+            (
+                serde_json::json!({ "op": "put", "id": "1", "vault": "bad", "body_bytes": "12" }),
+                "invalid_vault_name",
+            ),
+            (
+                serde_json::json!({
+                    "op": "put", "id": "1", "vault": "a.kdbx",
+                    "expected_sha256": "ABCDEF", "body_bytes": "12"
+                }),
+                "invalid_vault_hash",
+            ),
+            (
+                serde_json::json!({ "op": "put", "id": "1", "vault": "a.kdbx", "body_bytes": "11" }),
+                "body_too_small",
+            ),
+            (
+                serde_json::json!({
+                    "op": "put", "id": "1", "vault": "a.kdbx", "body_bytes": "67108865"
+                }),
+                "body_too_large",
+            ),
+            (
+                serde_json::json!({ "op": "subscribe", "id": "1", "vault": "a..b.kdbx" }),
+                "invalid_vault_name",
+            ),
+            (
+                serde_json::json!({ "op": "unsubscribe", "id": "1", "vault": "a/b.kdbx" }),
+                "invalid_vault_name",
+            ),
+        ];
+
+        for (input, expected_error) in domain_error_cases {
+            let req = serde_json::json!({
+                "op": "sync.encode_client_request", "rules": 1, "input": input
+            })
+            .to_string();
+            let (status, resp) = call_json(&req);
+            assert_eq!(status, KPWM_STATUS_OK);
+            let resp = resp.unwrap();
+            assert_eq!(resp["output"]["ok"], false);
+            assert_eq!(resp["output"]["error"], expected_error);
+        }
+    }
+
+    #[test]
+    fn sync_encode_client_request_rejects_bad_schema() {
+        let bad_schema_cases = [
+            r#"{"op":"sync.encode_client_request","rules":1,"input":["ping","1"]}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"bogus","id":"1"}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"ping","id":1}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"ping","id":"01"}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"ping","id":"+1"}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"ping","id":"18446744073709551616"}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"ping","op":"ping","id":"1"}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"ping","id":"1","extra":true}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"hello","id":"1"}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"hello","id":"1","protocol_version":null}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"hello","id":"1","protocol_version":1,"vault":"a.kdbx"}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"hello","id":"1","protocol_version":1,"vault":null}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"hello","id":"1","protocol_version":1,"expected_sha256":null}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"hello","id":"1","protocol_version":1,"body_bytes":"12"}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"ping","id":"1","protocol_version":1}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"ping","id":"1","protocol_version":null}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"ping","id":"1","vault":"a.kdbx"}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"ping","id":"1","expected_sha256":null}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"ping","id":"1","body_bytes":null}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"stat","id":"1"}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"stat","id":"1","vault":null}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"stat","id":"1","vault":"a.kdbx","protocol_version":1}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"stat","id":"1","vault":"a.kdbx","expected_sha256":null}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"stat","id":"1","vault":"a.kdbx","body_bytes":"12"}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"get","id":"1"}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"get","id":"1","vault":"a.kdbx","protocol_version":1}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"get","id":"1","vault":"a.kdbx","expected_sha256":null}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"get","id":"1","vault":"a.kdbx","body_bytes":"12"}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"subscribe","id":"1"}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"subscribe","id":"1","vault":"a.kdbx","protocol_version":1}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"subscribe","id":"1","vault":"a.kdbx","expected_sha256":null}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"subscribe","id":"1","vault":"a.kdbx","body_bytes":"12"}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"unsubscribe","id":"1"}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"unsubscribe","id":"1","vault":"a.kdbx","protocol_version":1}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"unsubscribe","id":"1","vault":"a.kdbx","expected_sha256":null}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"unsubscribe","id":"1","vault":"a.kdbx","body_bytes":"12"}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"put","id":"1","body_bytes":"12"}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"put","id":"1","vault":"a.kdbx"}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"put","id":"1","vault":"a.kdbx","body_bytes":12}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"put","id":"1","vault":"a.kdbx","body_bytes":null}}"#,
+            r#"{"op":"sync.encode_client_request","rules":1,"input":{"op":"put","id":"1","vault":"a.kdbx","body_bytes":"12","protocol_version":1}}"#,
+        ];
+
+        for case in bad_schema_cases {
+            let (status, resp) = call_json(case);
+            assert_eq!(status, KPWM_STATUS_BAD_INPUT, "expected BAD_INPUT: {case}");
+            assert!(resp.is_none());
+        }
+    }
+
+    fn assert_server_message_round_trip(
+        msg: &keepasswm_core_sync_protocol::ServerMessage,
+        expected_json: &serde_json::Value,
+    ) {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::STANDARD;
+        use keepasswm_core_sync_protocol::{encode_server_message, encode_server_message_payload};
+
+        let payload_b64 = STANDARD.encode(encode_server_message_payload(msg).unwrap());
+        let frame_b64 = STANDARD.encode(encode_server_message(msg).unwrap());
+
+        let req_payload = serde_json::json!({
+            "op": "sync.decode_server_payload", "rules": 1, "input": { "payload_b64": payload_b64 }
+        })
+        .to_string();
+        let (status, resp) = call_json(&req_payload);
+        assert_eq!(status, KPWM_STATUS_OK);
+        let resp = resp.unwrap();
+        assert_eq!(resp["op"], "sync.decode_server_payload");
+        assert_eq!(resp["rules"], 1);
+        assert_eq!(resp["output"]["ok"], true);
+        assert_eq!(&resp["output"]["message"], expected_json);
+
+        let req_frame = serde_json::json!({
+            "op": "sync.decode_server_frame", "rules": 1, "input": { "frame_b64": frame_b64 }
+        })
+        .to_string();
+        let (status, resp) = call_json(&req_frame);
+        assert_eq!(status, KPWM_STATUS_OK);
+        let resp = resp.unwrap();
+        assert_eq!(resp["op"], "sync.decode_server_frame");
+        assert_eq!(resp["rules"], 1);
+        assert_eq!(resp["output"]["ok"], true);
+        assert_eq!(&resp["output"]["message"], expected_json);
+    }
+
+    #[test]
+    fn sync_decode_server_covers_responses_and_64bit_boundaries() {
+        use keepasswm_core_sync_protocol::{
+            BodyBytes, RequestId, ServerMessage, VaultHash, VaultStat,
+        };
+
+        let hash_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let hash = VaultHash::parse_hex(hash_hex).unwrap();
+
+        assert_server_message_round_trip(
+            &ServerMessage::HelloOk {
+                id: RequestId::new(u64::MAX),
+                v: 1,
+                server_version: "keepasswm-syncd/0.1.0".to_owned(),
+                max_vault_bytes: BodyBytes::MAX,
+                features: vec!["subscribe".to_owned(), "atomic-put".to_owned()],
+            },
+            &serde_json::json!({
+                "kind": "hello_ok", "id": "18446744073709551615", "protocol_version": 1,
+                "server_version": "keepasswm-syncd/0.1.0", "max_vault_bytes": "67108864",
+                "features": ["subscribe", "atomic-put"]
+            }),
+        );
+        assert_server_message_round_trip(
+            &ServerMessage::Pong {
+                id: RequestId::new(u64::MAX),
+            },
+            &serde_json::json!({ "kind": "pong", "id": "18446744073709551615" }),
+        );
+        assert_server_message_round_trip(
+            &ServerMessage::StatOk {
+                id: RequestId::new(10),
+                stat: VaultStat::Missing,
+            },
+            &serde_json::json!({
+                "kind": "stat_ok", "id": "10",
+                "stat": { "exists": false, "sha256": null, "size": "0", "mtime": "0" }
+            }),
+        );
+        assert_server_message_round_trip(
+            &ServerMessage::StatOk {
+                id: RequestId::new(11),
+                stat: VaultStat::Present {
+                    sha256: hash,
+                    size: u64::MAX,
+                    mtime: i64::MIN,
+                },
+            },
+            &serde_json::json!({
+                "kind": "stat_ok", "id": "11",
+                "stat": {
+                    "exists": true, "sha256": hash_hex,
+                    "size": "18446744073709551615", "mtime": "-9223372036854775808"
+                }
+            }),
+        );
+        assert_server_message_round_trip(
+            &ServerMessage::UnsubscribeOk {
+                id: RequestId::new(12),
+            },
+            &serde_json::json!({ "kind": "unsubscribe_ok", "id": "12" }),
+        );
+        assert_server_message_round_trip(
+            &ServerMessage::GetOk {
+                id: RequestId::new(13),
+                sha256: hash,
+                mtime: i64::MAX,
+                body_bytes: BodyBytes::MIN,
+            },
+            &serde_json::json!({
+                "kind": "get_ok", "id": "13", "sha256": hash_hex,
+                "size": "12", "mtime": "9223372036854775807", "body_bytes": "12"
+            }),
+        );
+    }
+
+    #[test]
+    fn sync_decode_server_covers_errors_events_and_malformed_inputs() {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::STANDARD;
+        use keepasswm_core_sync_protocol::{
+            ErrorCode, MAX_HEADER_BYTES, RequestId, ServerMessage, VaultHash, VaultName, VaultStat,
+        };
+
+        let hash_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let hash = VaultHash::parse_hex(hash_hex).unwrap();
+
+        assert_server_message_round_trip(
+            &ServerMessage::Error {
+                id: Some(RequestId::new(14)),
+                error: ErrorCode::Conflict,
+                message: "vault hash mismatch".to_owned(),
+                current: Some(VaultStat::Present {
+                    sha256: hash,
+                    size: 4096,
+                    mtime: 1_766_700_000,
+                }),
+            },
+            &serde_json::json!({
+                "kind": "error", "id": "14", "code": "conflict",
+                "message": "vault hash mismatch",
+                "current": {
+                    "exists": true, "sha256": hash_hex, "size": "4096", "mtime": "1766700000"
+                }
+            }),
+        );
+        assert_server_message_round_trip(
+            &ServerMessage::Error {
+                id: None,
+                error: ErrorCode::BadRequest,
+                message: "malformed frame".to_owned(),
+                current: None,
+            },
+            &serde_json::json!({
+                "kind": "error", "id": null, "code": "bad_request",
+                "message": "malformed frame", "current": null
+            }),
+        );
+        assert_server_message_round_trip(
+            &ServerMessage::Changed {
+                vault: VaultName::parse("personal.kdbx").unwrap(),
+                stat: VaultStat::Missing,
+            },
+            &serde_json::json!({
+                "kind": "changed", "vault": "personal.kdbx",
+                "stat": { "exists": false, "sha256": null, "size": "0", "mtime": "0" }
+            }),
+        );
+        assert_server_message_round_trip(
+            &ServerMessage::Heartbeat,
+            &serde_json::json!({ "kind": "heartbeat" }),
+        );
+
+        let (status, resp) = call_json(
+            r#"{"op":"sync.decode_server_payload","rules":1,"input":{"payload_b64":""}}"#,
+        );
+        assert_eq!(status, KPWM_STATUS_OK);
+        assert_eq!(
+            resp.unwrap()["output"],
+            serde_json::json!({ "ok": false, "error": "invalid_framing" })
+        );
+
+        let oversized_b64 = STANDARD.encode(vec![0_u8; MAX_HEADER_BYTES + 1]);
+        let oversized_req = serde_json::json!({
+            "op": "sync.decode_server_payload", "rules": 1, "input": { "payload_b64": oversized_b64 }
+        })
+        .to_string();
+        let (status, resp) = call_json(&oversized_req);
+        assert_eq!(status, KPWM_STATUS_OK);
+        assert_eq!(
+            resp.unwrap()["output"],
+            serde_json::json!({ "ok": false, "error": "header_too_large" })
+        );
+
+        for bad_b64 in ["!!!", "YQ", "YQ= =", " YQ==", "AB=="] {
+            for (op, key) in [
+                ("sync.decode_server_payload", "payload_b64"),
+                ("sync.decode_server_frame", "frame_b64"),
+                ("sync.validate_kdbx_header", "header_b64"),
+            ] {
+                let req = serde_json::json!({ "op": op, "rules": 1, "input": { key: bad_b64 } })
+                    .to_string();
+                let (status, resp) = call_json(&req);
+                assert_eq!(status, KPWM_STATUS_BAD_INPUT, "{op} with {bad_b64}");
+                assert!(resp.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn sync_validators_and_unsupported_rules_behave_as_specified() {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::STANDARD;
+
+        // Valid vault name
+        let (status, resp) = call_json(
+            r#"{"op":"sync.validate_vault_name","rules":1,"input":{"vault":"personal.kdbx"}}"#,
+        );
+        assert_eq!(status, KPWM_STATUS_OK);
+        let resp = resp.unwrap();
+        assert_eq!(resp["op"], "sync.validate_vault_name");
+        assert_eq!(resp["rules"], 1);
+        assert_eq!(
+            resp["output"],
+            serde_json::json!({ "valid": true, "error": null })
+        );
+
+        // Invalid vault name
+        let (status, resp) = call_json(
+            r#"{"op":"sync.validate_vault_name","rules":1,"input":{"vault":"../secret.kdbx"}}"#,
+        );
+        assert_eq!(status, KPWM_STATUS_OK);
+        assert_eq!(
+            resp.unwrap()["output"],
+            serde_json::json!({ "valid": false, "error": "invalid_vault_name" })
+        );
+
+        // Valid KDBX 4 header
+        let valid_kdbx_b64 =
+            STANDARD.encode([0x03, 0xD9, 0xA2, 0x9A, 0x67, 0xFB, 0x4B, 0xB5, 0, 0, 4, 0]);
+        let req = serde_json::json!({
+            "op": "sync.validate_kdbx_header",
+            "rules": 1,
+            "input": { "header_b64": valid_kdbx_b64 }
+        })
+        .to_string();
+        let (status, resp) = call_json(&req);
+        assert_eq!(status, KPWM_STATUS_OK);
+        let resp = resp.unwrap();
+        assert_eq!(resp["op"], "sync.validate_kdbx_header");
+        assert_eq!(resp["rules"], 1);
+        assert_eq!(resp["output"], serde_json::json!({ "valid": true }));
+
+        // Invalid empty KDBX header
+        let (status, resp) =
+            call_json(r#"{"op":"sync.validate_kdbx_header","rules":1,"input":{"header_b64":""}}"#);
+        assert_eq!(status, KPWM_STATUS_OK);
+        assert_eq!(
+            resp.unwrap()["output"],
+            serde_json::json!({ "valid": false })
+        );
+
+        // Structural bad inputs (positional arrays, unknown fields, wrong types)
+        for bad in [
+            r#"{"op":"sync.validate_vault_name","rules":1,"input":["a.kdbx"]}"#,
+            r#"{"op":"sync.validate_vault_name","rules":1,"input":{"vault":"a.kdbx","extra":1}}"#,
+            r#"{"op":"sync.validate_kdbx_header","rules":1,"input":[""]}"#,
+            r#"{"op":"sync.validate_kdbx_header","rules":1,"input":{"header_b64":"","extra":1}}"#,
+            r#"{"op":"sync.decode_server_payload","rules":1,"input":[""]}"#,
+            r#"{"op":"sync.decode_server_frame","rules":1,"input":[""]}"#,
+        ] {
+            let (status, resp) = call_json(bad);
+            assert_eq!(status, KPWM_STATUS_BAD_INPUT, "case failed: {bad}");
+            assert!(resp.is_none());
+        }
+
+        // Unsupported rules versions for all sync.* ops return KPWM_STATUS_UNKNOWN_OP
+        for op in [
+            "sync.encode_client_request",
+            "sync.decode_server_payload",
+            "sync.decode_server_frame",
+            "sync.validate_vault_name",
+            "sync.validate_kdbx_header",
+        ] {
+            for bad_rules in [0_u32, 2_u32] {
+                let req =
+                    serde_json::json!({ "op": op, "rules": bad_rules, "input": {} }).to_string();
+                let (status, resp) = call_json(&req);
+                assert_eq!(status, KPWM_STATUS_UNKNOWN_OP, "{op} rules={bad_rules}");
+                assert!(resp.is_none());
+            }
         }
     }
 }
