@@ -1,0 +1,188 @@
+{
+  "id": "02_valid_server_messages",
+  "description": "Valid kpwm-sync-v1 server response and push event frames covering every variant.",
+  "protocol": "kpwm-sync-v1",
+  "kind": "valid_server_messages",
+  "vectors": [
+    {
+      "id": "hello_ok_with_features",
+      "description": "Successful handshake response advertising features and 64 MiB vault limit.",
+      "wire_line": "{\"id\":1,\"ok\":true,\"type\":\"hello\",\"v\":1,\"server_version\":\"keepasswm-syncd/0.1.0\",\"max_vault_bytes\":67108864,\"features\":[\"subscribe\",\"atomic-put\",\"backups\"]}\n",
+      "canonical_line": "{\"id\":1,\"ok\":true,\"type\":\"hello\",\"v\":1,\"server_version\":\"keepasswm-syncd/0.1.0\",\"max_vault_bytes\":67108864,\"features\":[\"subscribe\",\"atomic-put\",\"backups\"]}\n",
+      "expected_kind": "hello_ok",
+      "expected_id": 1,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "hello_ok_empty_features_min_limit",
+      "description": "Handshake response with empty features list and minimum vault limit.",
+      "wire_line": "{\"id\":2,\"ok\":true,\"type\":\"hello\",\"v\":1,\"server_version\":\"syncd 1.0\",\"max_vault_bytes\":12,\"features\":[]}\n",
+      "canonical_line": "{\"id\":2,\"ok\":true,\"type\":\"hello\",\"v\":1,\"server_version\":\"syncd 1.0\",\"max_vault_bytes\":12,\"features\":[]}\n",
+      "expected_kind": "hello_ok",
+      "expected_id": 2,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "pong_standard",
+      "description": "Successful ping response.",
+      "wire_line": "{\"id\":3,\"ok\":true,\"type\":\"pong\"}\n",
+      "canonical_line": "{\"id\":3,\"ok\":true,\"type\":\"pong\"}\n",
+      "expected_kind": "pong",
+      "expected_id": 3,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "stat_ok_missing",
+      "description": "Stat response for a vault that does not yet exist.",
+      "wire_line": "{\"id\":4,\"ok\":true,\"type\":\"stat\",\"stat\":{\"exists\":false,\"sha256\":null,\"size\":0,\"mtime\":0}}\n",
+      "canonical_line": "{\"id\":4,\"ok\":true,\"type\":\"stat\",\"stat\":{\"exists\":false,\"sha256\":null,\"size\":0,\"mtime\":0}}\n",
+      "expected_kind": "stat_ok",
+      "expected_id": 4,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "stat_ok_present",
+      "description": "Stat response for an existing vault (also used for put and subscribe ok).",
+      "wire_line": "{\"id\":5,\"ok\":true,\"type\":\"stat\",\"stat\":{\"exists\":true,\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"size\":4096,\"mtime\":1766700000}}\n",
+      "canonical_line": "{\"id\":5,\"ok\":true,\"type\":\"stat\",\"stat\":{\"exists\":true,\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"size\":4096,\"mtime\":1766700000}}\n",
+      "expected_kind": "stat_ok",
+      "expected_id": 5,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "unsubscribe_ok",
+      "description": "Successful unsubscribe response.",
+      "wire_line": "{\"id\":6,\"ok\":true,\"type\":\"unsubscribe\"}\n",
+      "canonical_line": "{\"id\":6,\"ok\":true,\"type\":\"unsubscribe\"}\n",
+      "expected_kind": "unsubscribe_ok",
+      "expected_id": 6,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "get_ok_min_size",
+      "description": "Successful get response at MIN_KDBX_BYTES (12).",
+      "wire_line": "{\"id\":7,\"ok\":true,\"type\":\"get\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"size\":12,\"mtime\":1766700100,\"body_bytes\":12}\n",
+      "canonical_line": "{\"id\":7,\"ok\":true,\"type\":\"get\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"size\":12,\"mtime\":1766700100,\"body_bytes\":12}\n",
+      "expected_kind": "get_ok",
+      "expected_id": 7,
+      "expected_body_bytes": 12
+    },
+    {
+      "id": "get_ok_max_size",
+      "description": "Successful get response at MAX_VAULT_BYTES (67108864).",
+      "wire_line": "{\"id\":8,\"ok\":true,\"type\":\"get\",\"sha256\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"size\":67108864,\"mtime\":-100,\"body_bytes\":67108864}\n",
+      "canonical_line": "{\"id\":8,\"ok\":true,\"type\":\"get\",\"sha256\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"size\":67108864,\"mtime\":-100,\"body_bytes\":67108864}\n",
+      "expected_kind": "get_ok",
+      "expected_id": 8,
+      "expected_body_bytes": 67108864
+    },
+    {
+      "id": "error_not_found_with_id",
+      "description": "Error response with request id and non-conflict code.",
+      "wire_line": "{\"id\":9,\"ok\":false,\"error\":\"not_found\",\"message\":\"vault does not exist\"}\n",
+      "canonical_line": "{\"id\":9,\"ok\":false,\"error\":\"not_found\",\"message\":\"vault does not exist\"}\n",
+      "expected_kind": "error",
+      "expected_id": 9,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "error_bad_request_null_id",
+      "description": "Error response when client request id could not be parsed.",
+      "wire_line": "{\"id\":null,\"ok\":false,\"error\":\"bad_request\",\"message\":\"malformed request header\"}\n",
+      "canonical_line": "{\"id\":null,\"ok\":false,\"error\":\"bad_request\",\"message\":\"malformed request header\"}\n",
+      "expected_kind": "error",
+      "expected_id": null,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "error_unsupported_version",
+      "description": "Unsupported protocol version error response.",
+      "wire_line": "{\"id\":10,\"ok\":false,\"error\":\"unsupported_version\",\"message\":\"unsupported protocol version\"}\n",
+      "canonical_line": "{\"id\":10,\"ok\":false,\"error\":\"unsupported_version\",\"message\":\"unsupported protocol version\"}\n",
+      "expected_kind": "error",
+      "expected_id": 10,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "error_invalid_vault_name",
+      "description": "Invalid vault name error response.",
+      "wire_line": "{\"id\":11,\"ok\":false,\"error\":\"invalid_vault_name\",\"message\":\"invalid vault name\"}\n",
+      "canonical_line": "{\"id\":11,\"ok\":false,\"error\":\"invalid_vault_name\",\"message\":\"invalid vault name\"}\n",
+      "expected_kind": "error",
+      "expected_id": 11,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "error_too_large",
+      "description": "Vault too large error response.",
+      "wire_line": "{\"id\":12,\"ok\":false,\"error\":\"too_large\",\"message\":\"vault exceeds size limit\"}\n",
+      "canonical_line": "{\"id\":12,\"ok\":false,\"error\":\"too_large\",\"message\":\"vault exceeds size limit\"}\n",
+      "expected_kind": "error",
+      "expected_id": 12,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "error_invalid_kdbx",
+      "description": "Invalid KDBX payload error response.",
+      "wire_line": "{\"id\":13,\"ok\":false,\"error\":\"invalid_kdbx\",\"message\":\"invalid KDBX header\"}\n",
+      "canonical_line": "{\"id\":13,\"ok\":false,\"error\":\"invalid_kdbx\",\"message\":\"invalid KDBX header\"}\n",
+      "expected_kind": "error",
+      "expected_id": 13,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "error_internal_error",
+      "description": "Internal server error response.",
+      "wire_line": "{\"id\":14,\"ok\":false,\"error\":\"internal_error\",\"message\":\"internal server error\"}\n",
+      "canonical_line": "{\"id\":14,\"ok\":false,\"error\":\"internal_error\",\"message\":\"internal server error\"}\n",
+      "expected_kind": "error",
+      "expected_id": 14,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "error_conflict_present",
+      "description": "Conflict error response carrying current existing vault metadata.",
+      "wire_line": "{\"id\":15,\"ok\":false,\"error\":\"conflict\",\"message\":\"vault hash mismatch\",\"current\":{\"exists\":true,\"sha256\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"size\":8192,\"mtime\":1766700500}}\n",
+      "canonical_line": "{\"id\":15,\"ok\":false,\"error\":\"conflict\",\"message\":\"vault hash mismatch\",\"current\":{\"exists\":true,\"sha256\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"size\":8192,\"mtime\":1766700500}}\n",
+      "expected_kind": "error",
+      "expected_id": 15,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "error_conflict_missing",
+      "description": "Conflict error response when expected hash was provided for a missing vault.",
+      "wire_line": "{\"id\":16,\"ok\":false,\"error\":\"conflict\",\"message\":\"vault does not exist\",\"current\":{\"exists\":false,\"sha256\":null,\"size\":0,\"mtime\":0}}\n",
+      "canonical_line": "{\"id\":16,\"ok\":false,\"error\":\"conflict\",\"message\":\"vault does not exist\",\"current\":{\"exists\":false,\"sha256\":null,\"size\":0,\"mtime\":0}}\n",
+      "expected_kind": "error",
+      "expected_id": 16,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "event_changed_present",
+      "description": "Unsolicited changed push event for an updated vault.",
+      "wire_line": "{\"event\":\"changed\",\"vault\":\"personal.kdbx\",\"stat\":{\"exists\":true,\"sha256\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"size\":4096,\"mtime\":1766700600}}\n",
+      "canonical_line": "{\"event\":\"changed\",\"vault\":\"personal.kdbx\",\"stat\":{\"exists\":true,\"sha256\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"size\":4096,\"mtime\":1766700600}}\n",
+      "expected_kind": "changed",
+      "expected_id": null,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "event_changed_missing",
+      "description": "Unsolicited changed push event when a watched vault was removed.",
+      "wire_line": "{\"event\":\"changed\",\"vault\":\"personal.kdbx\",\"stat\":{\"exists\":false,\"sha256\":null,\"size\":0,\"mtime\":0}}\n",
+      "canonical_line": "{\"event\":\"changed\",\"vault\":\"personal.kdbx\",\"stat\":{\"exists\":false,\"sha256\":null,\"size\":0,\"mtime\":0}}\n",
+      "expected_kind": "changed",
+      "expected_id": null,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "event_heartbeat",
+      "description": "Unsolicited heartbeat keepalive event.",
+      "wire_line": "{\"event\":\"heartbeat\"}\n",
+      "canonical_line": "{\"event\":\"heartbeat\"}\n",
+      "expected_kind": "heartbeat",
+      "expected_id": null,
+      "expected_body_bytes": null
+    }
+  ]
+}

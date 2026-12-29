@@ -1,0 +1,240 @@
+{
+  "id": "06_invalid_server_frames",
+  "description": "Malformed or policy-violating server response/event lines that parse_server_message_line must reject.",
+  "protocol": "kpwm-sync-v1",
+  "kind": "invalid_server_frames",
+  "vectors": [
+    {
+      "id": "empty_line",
+      "description": "Completely empty byte slice.",
+      "wire_line": "",
+      "expected_error": "invalid_framing"
+    },
+    {
+      "id": "missing_trailing_newline",
+      "description": "Valid server JSON without required trailing LF.",
+      "wire_line": "{\"event\":\"heartbeat\"}",
+      "expected_error": "invalid_framing"
+    },
+    {
+      "id": "crlf_line_ending",
+      "description": "CRLF line ending rejected.",
+      "wire_line": "{\"event\":\"heartbeat\"}\r\n",
+      "expected_error": "invalid_framing"
+    },
+    {
+      "id": "oversized_header_16385",
+      "description": "Server header line of 16385 bytes (1 byte over MAX_HEADER_BYTES).",
+      "padded_line": {
+        "prefix": "{\"event\":\"heartbeat\"",
+        "suffix": "}\n",
+        "total_bytes": 16385
+      },
+      "expected_error": "header_too_large"
+    },
+    {
+      "id": "invalid_utf8",
+      "description": "Invalid UTF-8 bytes terminated by LF.",
+      "wire_hex": "8081820a",
+      "expected_error": "invalid_utf8"
+    },
+    {
+      "id": "positional_array_top_level",
+      "description": "Top-level positional JSON array.",
+      "wire_line": "[\"heartbeat\"]\n",
+      "expected_error": "invalid_json"
+    },
+    {
+      "id": "positional_array_nested_stat",
+      "description": "Positional array for nested VaultStat object.",
+      "wire_line": "{\"id\":1,\"ok\":true,\"type\":\"stat\",\"stat\":[false,null,0,0]}\n",
+      "expected_error": "invalid_json"
+    },
+    {
+      "id": "duplicate_key_top_level",
+      "description": "Duplicate ok key at top level.",
+      "wire_line": "{\"id\":1,\"ok\":true,\"ok\":false,\"type\":\"pong\"}\n",
+      "expected_error": "duplicate_key"
+    },
+    {
+      "id": "duplicate_key_nested_stat",
+      "description": "Duplicate exists key inside nested VaultStat.",
+      "wire_line": "{\"id\":1,\"ok\":true,\"type\":\"stat\",\"stat\":{\"exists\":false,\"exists\":false,\"sha256\":null,\"size\":0,\"mtime\":0}}\n",
+      "expected_error": "duplicate_key"
+    },
+    {
+      "id": "unknown_field_pong",
+      "description": "Extra unknown field on pong response.",
+      "wire_line": "{\"id\":1,\"ok\":true,\"type\":\"pong\",\"extra\":1}\n",
+      "expected_error": "invalid_json"
+    },
+    {
+      "id": "unknown_field_heartbeat",
+      "description": "Extra unknown field on heartbeat event.",
+      "wire_line": "{\"event\":\"heartbeat\",\"id\":1}\n",
+      "expected_error": "invalid_json"
+    },
+    {
+      "id": "mixed_event_and_ok",
+      "description": "Frame containing both event and ok discriminators.",
+      "wire_line": "{\"event\":\"heartbeat\",\"ok\":true}\n",
+      "expected_error": "invalid_json"
+    },
+    {
+      "id": "ok_true_missing_type",
+      "description": "Successful response omitting required type discriminator.",
+      "wire_line": "{\"id\":1,\"ok\":true}\n",
+      "expected_error": "invalid_json"
+    },
+    {
+      "id": "ok_false_with_type",
+      "description": "Error response with forbidden type field.",
+      "wire_line": "{\"id\":1,\"ok\":false,\"type\":\"pong\",\"error\":\"bad_request\",\"message\":\"bad\"}\n",
+      "expected_error": "invalid_json"
+    },
+    {
+      "id": "unknown_response_type",
+      "description": "Unrecognized server response type.",
+      "wire_line": "{\"id\":1,\"ok\":true,\"type\":\"delete\"}\n",
+      "expected_error": "unknown_message_kind"
+    },
+    {
+      "id": "unknown_event_kind",
+      "description": "Unrecognized server push event.",
+      "wire_line": "{\"event\":\"deleted\"}\n",
+      "expected_error": "unknown_message_kind"
+    },
+    {
+      "id": "hello_ok_wrong_version",
+      "description": "HelloOk reporting unsupported protocol version 2.",
+      "wire_line": "{\"id\":1,\"ok\":true,\"type\":\"hello\",\"v\":2,\"server_version\":\"syncd/0.1\",\"max_vault_bytes\":67108864,\"features\":[]}\n",
+      "expected_error": "unsupported_version"
+    },
+    {
+      "id": "hello_ok_max_vault_bytes_too_small",
+      "description": "HelloOk with max_vault_bytes below MIN_KDBX_BYTES.",
+      "wire_line": "{\"id\":1,\"ok\":true,\"type\":\"hello\",\"v\":1,\"server_version\":\"syncd/0.1\",\"max_vault_bytes\":11,\"features\":[]}\n",
+      "expected_error": "body_too_small"
+    },
+    {
+      "id": "hello_ok_max_vault_bytes_too_large",
+      "description": "HelloOk with max_vault_bytes above MAX_VAULT_BYTES.",
+      "wire_line": "{\"id\":1,\"ok\":true,\"type\":\"hello\",\"v\":1,\"server_version\":\"syncd/0.1\",\"max_vault_bytes\":67108865,\"features\":[]}\n",
+      "expected_error": "body_too_large"
+    },
+    {
+      "id": "hello_ok_empty_server_version",
+      "description": "HelloOk with empty server_version string.",
+      "wire_line": "{\"id\":1,\"ok\":true,\"type\":\"hello\",\"v\":1,\"server_version\":\"\",\"max_vault_bytes\":67108864,\"features\":[]}\n",
+      "expected_error": "invalid_server_version"
+    },
+    {
+      "id": "hello_ok_control_in_server_version",
+      "description": "HelloOk with JSON-escaped newline in server_version.",
+      "wire_line": "{\"id\":1,\"ok\":true,\"type\":\"hello\",\"v\":1,\"server_version\":\"syncd\\n1.0\",\"max_vault_bytes\":67108864,\"features\":[]}\n",
+      "expected_error": "invalid_server_version"
+    },
+    {
+      "id": "hello_ok_duplicate_feature",
+      "description": "HelloOk with duplicate feature names.",
+      "wire_line": "{\"id\":1,\"ok\":true,\"type\":\"hello\",\"v\":1,\"server_version\":\"syncd/0.1\",\"max_vault_bytes\":67108864,\"features\":[\"subscribe\",\"subscribe\"]}\n",
+      "expected_error": "invalid_feature_list"
+    },
+    {
+      "id": "hello_ok_invalid_feature_name",
+      "description": "HelloOk with uppercase/invalid feature name.",
+      "wire_line": "{\"id\":1,\"ok\":true,\"type\":\"hello\",\"v\":1,\"server_version\":\"syncd/0.1\",\"max_vault_bytes\":67108864,\"features\":[\"Subscribe\"]}\n",
+      "expected_error": "invalid_feature_list"
+    },
+    {
+      "id": "stat_missing_with_sha256",
+      "description": "VaultStat with exists: false but non-null sha256.",
+      "wire_line": "{\"id\":1,\"ok\":true,\"type\":\"stat\",\"stat\":{\"exists\":false,\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"size\":0,\"mtime\":0}}\n",
+      "expected_error": "invalid_vault_stat"
+    },
+    {
+      "id": "stat_missing_with_nonzero_size",
+      "description": "VaultStat with exists: false but non-zero size.",
+      "wire_line": "{\"id\":1,\"ok\":true,\"type\":\"stat\",\"stat\":{\"exists\":false,\"sha256\":null,\"size\":12,\"mtime\":0}}\n",
+      "expected_error": "invalid_vault_stat"
+    },
+    {
+      "id": "stat_missing_with_nonzero_mtime",
+      "description": "VaultStat with exists: false but non-zero mtime.",
+      "wire_line": "{\"id\":1,\"ok\":true,\"type\":\"stat\",\"stat\":{\"exists\":false,\"sha256\":null,\"size\":0,\"mtime\":1766700000}}\n",
+      "expected_error": "invalid_vault_stat"
+    },
+    {
+      "id": "stat_present_with_null_sha256",
+      "description": "VaultStat with exists: true but sha256: null.",
+      "wire_line": "{\"id\":1,\"ok\":true,\"type\":\"stat\",\"stat\":{\"exists\":true,\"sha256\":null,\"size\":4096,\"mtime\":1766700000}}\n",
+      "expected_error": "invalid_vault_stat"
+    },
+    {
+      "id": "stat_omitted_sha256_key",
+      "description": "VaultStat omitting sha256 key instead of explicit null.",
+      "wire_line": "{\"id\":1,\"ok\":true,\"type\":\"stat\",\"stat\":{\"exists\":false,\"size\":0,\"mtime\":0}}\n",
+      "expected_error": "invalid_json"
+    },
+    {
+      "id": "get_ok_size_mismatch",
+      "description": "GetOk where size does not equal body_bytes.",
+      "wire_line": "{\"id\":4,\"ok\":true,\"type\":\"get\",\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"size\":100,\"mtime\":1766700000,\"body_bytes\":101}\n",
+      "expected_error": "inconsistent_body_size"
+    },
+    {
+      "id": "get_ok_body_too_small",
+      "description": "GetOk with body_bytes below MIN_KDBX_BYTES.",
+      "wire_line": "{\"id\":4,\"ok\":true,\"type\":\"get\",\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"size\":11,\"mtime\":1766700000,\"body_bytes\":11}\n",
+      "expected_error": "body_too_small"
+    },
+    {
+      "id": "get_ok_body_too_large",
+      "description": "GetOk with body_bytes above MAX_VAULT_BYTES.",
+      "wire_line": "{\"id\":4,\"ok\":true,\"type\":\"get\",\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"size\":67108865,\"mtime\":1766700000,\"body_bytes\":67108865}\n",
+      "expected_error": "body_too_large"
+    },
+    {
+      "id": "error_omitted_id",
+      "description": "Error response omitting id key instead of explicit id or null.",
+      "wire_line": "{\"ok\":false,\"error\":\"bad_request\",\"message\":\"bad\"}\n",
+      "expected_error": "invalid_json"
+    },
+    {
+      "id": "error_unknown_code",
+      "description": "Error response with unknown error code.",
+      "wire_line": "{\"id\":1,\"ok\":false,\"error\":\"permission_denied\",\"message\":\"denied\"}\n",
+      "expected_error": "invalid_json"
+    },
+    {
+      "id": "error_empty_message",
+      "description": "Error response with empty message.",
+      "wire_line": "{\"id\":1,\"ok\":false,\"error\":\"bad_request\",\"message\":\"\"}\n",
+      "expected_error": "invalid_error_message"
+    },
+    {
+      "id": "error_control_char_in_message",
+      "description": "Error response containing JSON-escaped ESC control char.",
+      "wire_line": "{\"id\":1,\"ok\":false,\"error\":\"bad_request\",\"message\":\"bad\\u001b[31m\"}\n",
+      "expected_error": "invalid_error_message"
+    },
+    {
+      "id": "error_conflict_missing_current",
+      "description": "Conflict error response missing required current VaultStat.",
+      "wire_line": "{\"id\":5,\"ok\":false,\"error\":\"conflict\",\"message\":\"hash mismatch\"}\n",
+      "expected_error": "invalid_error_payload"
+    },
+    {
+      "id": "error_non_conflict_with_current",
+      "description": "Non-conflict error carrying forbidden current VaultStat.",
+      "wire_line": "{\"id\":5,\"ok\":false,\"error\":\"not_found\",\"message\":\"missing\",\"current\":{\"exists\":false,\"sha256\":null,\"size\":0,\"mtime\":0}}\n",
+      "expected_error": "invalid_error_payload"
+    },
+    {
+      "id": "changed_invalid_vault_name",
+      "description": "Changed push event with traversal vault name.",
+      "wire_line": "{\"event\":\"changed\",\"vault\":\"../a.kdbx\",\"stat\":{\"exists\":false,\"sha256\":null,\"size\":0,\"mtime\":0}}\n",
+      "expected_error": "invalid_vault_name"
+    }
+  ]
+}

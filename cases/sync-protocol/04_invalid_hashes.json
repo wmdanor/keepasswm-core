@@ -1,0 +1,53 @@
+{
+  "id": "04_invalid_hashes",
+  "description": "VaultHash values that must be rejected (must be exact 64 lowercase ASCII hex chars).",
+  "protocol": "kpwm-sync-v1",
+  "kind": "invalid_hashes",
+  "vectors": [
+    {
+      "id": "empty",
+      "description": "Empty string.",
+      "value": ""
+    },
+    {
+      "id": "too_short_63",
+      "description": "63 lowercase hex characters (one short).",
+      "value": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde"
+    },
+    {
+      "id": "too_long_65",
+      "description": "65 lowercase hex characters (one too many).",
+      "value": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0"
+    },
+    {
+      "id": "uppercase_all",
+      "description": "64 uppercase hex characters.",
+      "value": "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF"
+    },
+    {
+      "id": "uppercase_single",
+      "description": "Single uppercase hex letter in otherwise valid hash.",
+      "value": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdeF"
+    },
+    {
+      "id": "non_hex_g",
+      "description": "Non-hex ASCII character 'g'.",
+      "value": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdeg"
+    },
+    {
+      "id": "hex_prefix_0x",
+      "description": "0x prefix with 62 hex chars.",
+      "value": "0x23456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    {
+      "id": "leading_space",
+      "description": "Leading space before 63 hex chars.",
+      "value": " 123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    {
+      "id": "trailing_newline",
+      "description": "64 hex chars followed by newline.",
+      "value": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"
+    }
+  ]
+}

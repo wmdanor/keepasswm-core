@@ -1,0 +1,192 @@
+{
+  "id": "05_invalid_client_frames",
+  "description": "Malformed or policy-violating client request lines that parse_client_request_line must reject.",
+  "protocol": "kpwm-sync-v1",
+  "kind": "invalid_client_frames",
+  "vectors": [
+    {
+      "id": "empty_line",
+      "description": "Completely empty byte slice.",
+      "wire_line": "",
+      "expected_error": "invalid_framing"
+    },
+    {
+      "id": "bare_newline",
+      "description": "Single newline with empty payload.",
+      "wire_line": "\n",
+      "expected_error": "invalid_framing"
+    },
+    {
+      "id": "missing_trailing_newline",
+      "description": "Valid JSON without required terminating LF.",
+      "wire_line": "{\"op\":\"ping\",\"id\":1}",
+      "expected_error": "invalid_framing"
+    },
+    {
+      "id": "double_trailing_newline",
+      "description": "Embedded newline before terminating LF.",
+      "wire_line": "{\"op\":\"ping\",\"id\":1}\n\n",
+      "expected_error": "invalid_framing"
+    },
+    {
+      "id": "crlf_line_ending",
+      "description": "CRLF line ending rejected (strict LF only).",
+      "wire_line": "{\"op\":\"ping\",\"id\":1}\r\n",
+      "expected_error": "invalid_framing"
+    },
+    {
+      "id": "bare_cr_inside_line",
+      "description": "Bare carriage return inside header line.",
+      "wire_line": "{\"op\":\"ping\",\r\"id\":1}\n",
+      "expected_error": "invalid_framing"
+    },
+    {
+      "id": "nul_byte_in_line",
+      "description": "Raw NUL byte in header line.",
+      "wire_hex": "7b226f70223a2270696e67222c226964223a317d000a",
+      "expected_error": "invalid_framing"
+    },
+    {
+      "id": "tab_control_byte",
+      "description": "Raw ASCII tab control character in header line.",
+      "wire_line": "{\"op\":\"ping\",\t\"id\":1}\n",
+      "expected_error": "invalid_framing"
+    },
+    {
+      "id": "del_control_byte",
+      "description": "Raw ASCII DEL (0x7F) control byte in header line.",
+      "wire_hex": "7b226f70223a2270696e67222c226964223a317d7f0a",
+      "expected_error": "invalid_framing"
+    },
+    {
+      "id": "invalid_utf8",
+      "description": "Invalid UTF-8 bytes terminated by LF.",
+      "wire_hex": "fffefd0a",
+      "expected_error": "invalid_utf8"
+    },
+    {
+      "id": "utf8_bom_prefix",
+      "description": "UTF-8 BOM preceding JSON object.",
+      "wire_hex": "efbbbf7b226f70223a2270696e67222c226964223a317d0a",
+      "expected_error": "invalid_json"
+    },
+    {
+      "id": "oversized_header_16385",
+      "description": "Header line of 16385 bytes (1 byte over MAX_HEADER_BYTES).",
+      "padded_line": {
+        "prefix": "{\"op\":\"ping\",\"id\":1",
+        "suffix": "}\n",
+        "total_bytes": 16385
+      },
+      "expected_error": "header_too_large"
+    },
+    {
+      "id": "positional_array_top_level",
+      "description": "Positional JSON array instead of JSON object.",
+      "wire_line": "[\"ping\",1]\n",
+      "expected_error": "invalid_json"
+    },
+    {
+      "id": "scalar_top_level",
+      "description": "JSON scalar string instead of object.",
+      "wire_line": "\"ping\"\n",
+      "expected_error": "invalid_json"
+    },
+    {
+      "id": "trailing_garbage",
+      "description": "Trailing non-JSON bytes after object.",
+      "wire_line": "{\"op\":\"ping\",\"id\":1} trailing\n",
+      "expected_error": "invalid_json"
+    },
+    {
+      "id": "two_json_objects_one_line",
+      "description": "Two concatenated JSON objects on a single line.",
+      "wire_line": "{\"op\":\"ping\",\"id\":1}{\"op\":\"ping\",\"id\":2}\n",
+      "expected_error": "invalid_json"
+    },
+    {
+      "id": "duplicate_key_op",
+      "description": "Duplicate op key.",
+      "wire_line": "{\"op\":\"ping\",\"op\":\"ping\",\"id\":1}\n",
+      "expected_error": "duplicate_key"
+    },
+    {
+      "id": "duplicate_key_unicode_escaped",
+      "description": "Duplicate key disguised via JSON Unicode escape.",
+      "wire_line": "{\"op\":\"ping\",\"\\u006fp\":\"hello\",\"id\":1}\n",
+      "expected_error": "duplicate_key"
+    },
+    {
+      "id": "duplicate_key_id",
+      "description": "Duplicate id key.",
+      "wire_line": "{\"op\":\"ping\",\"id\":1,\"id\":2}\n",
+      "expected_error": "duplicate_key"
+    },
+    {
+      "id": "unknown_field_ping",
+      "description": "Unknown extra field on ping request.",
+      "wire_line": "{\"op\":\"ping\",\"id\":1,\"extra\":true}\n",
+      "expected_error": "invalid_json"
+    },
+    {
+      "id": "unknown_op",
+      "description": "Unrecognized operation name.",
+      "wire_line": "{\"op\":\"delete\",\"id\":1,\"vault\":\"a.kdbx\"}\n",
+      "expected_error": "unknown_operation"
+    },
+    {
+      "id": "float_request_id",
+      "description": "Floating-point number in id field.",
+      "wire_line": "{\"op\":\"ping\",\"id\":1.5}\n",
+      "expected_error": "invalid_json"
+    },
+    {
+      "id": "negative_request_id",
+      "description": "Negative integer in id field.",
+      "wire_line": "{\"op\":\"ping\",\"id\":-1}\n",
+      "expected_error": "invalid_json"
+    },
+    {
+      "id": "put_omitted_expected_sha256",
+      "description": "Put request omitting required expected_sha256 key (must be explicit hash or null).",
+      "wire_line": "{\"op\":\"put\",\"id\":5,\"vault\":\"a.kdbx\",\"body_bytes\":12}\n",
+      "expected_error": "invalid_json"
+    },
+    {
+      "id": "put_body_bytes_zero",
+      "description": "Put request with body_bytes == 0.",
+      "wire_line": "{\"op\":\"put\",\"id\":5,\"vault\":\"a.kdbx\",\"expected_sha256\":null,\"body_bytes\":0}\n",
+      "expected_error": "body_too_small"
+    },
+    {
+      "id": "put_body_bytes_eleven",
+      "description": "Put request with body_bytes == 11 (below MIN_KDBX_BYTES).",
+      "wire_line": "{\"op\":\"put\",\"id\":5,\"vault\":\"a.kdbx\",\"expected_sha256\":null,\"body_bytes\":11}\n",
+      "expected_error": "body_too_small"
+    },
+    {
+      "id": "put_body_bytes_over_max",
+      "description": "Put request with body_bytes == 67108865 (1 byte over MAX_VAULT_BYTES).",
+      "wire_line": "{\"op\":\"put\",\"id\":5,\"vault\":\"a.kdbx\",\"expected_sha256\":null,\"body_bytes\":67108865}\n",
+      "expected_error": "body_too_large"
+    },
+    {
+      "id": "put_invalid_vault_name",
+      "description": "Put request attempting path traversal vault name.",
+      "wire_line": "{\"op\":\"put\",\"id\":5,\"vault\":\"../secret.kdbx\",\"expected_sha256\":null,\"body_bytes\":12}\n",
+      "expected_error": "invalid_vault_name"
+    },
+    {
+      "id": "put_invalid_expected_sha256",
+      "description": "Put request with uppercase hex in expected_sha256.",
+      "wire_line": "{\"op\":\"put\",\"id\":5,\"vault\":\"a.kdbx\",\"expected_sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"body_bytes\":12}\n",
+      "expected_error": "invalid_vault_hash"
+    },
+    {
+      "id": "stat_invalid_vault_name",
+      "description": "Stat request targeting hidden backups folder.",
+      "wire_line": "{\"op\":\"stat\",\"id\":3,\"vault\":\".backups/a.kdbx\"}\n",
+      "expected_error": "invalid_vault_name"
+    }
+  ]
+}

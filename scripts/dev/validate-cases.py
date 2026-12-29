@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""Strict JSON schema and fixture-integrity validator for cases/merge/*.json.
+"""Strict JSON schema and fixture-integrity validator for shared cases.
 
-Validates JSON syntax (rejecting duplicate keys), required/allowed fields,
-canonical UUID/digest/timestamp/size formats, source reference integrity,
-structural invariants, and kpwm-entry-digest-v1 / kpwm-entry-size-v1 consistency.
+Validates:
+- cases/merge/*.json: JSON syntax (rejecting duplicate keys), required/allowed fields,
+  canonical UUID/digest/timestamp/size formats, source reference integrity,
+  structural invariants, and kpwm-entry-digest-v1 / kpwm-entry-size-v1 consistency.
+- cases/sync-protocol/*.json: JSON syntax (rejecting duplicate keys), exact fixture
+  schemas, allowed operation/kind/error labels, hex/padded-line fixture integrity, and
+  unique vector IDs.
 
-Contains NO merge algorithm logic.
+Contains NO merge or protocol runtime implementation logic.
 """
 
 from __future__ import annotations
@@ -21,9 +25,54 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CASES_DIR = REPO_ROOT / "cases" / "merge"
+SYNC_PROTOCOL_CASES_DIR = REPO_ROOT / "cases" / "sync-protocol"
 
 HEX32_RE = re.compile(r"\A[0-9a-f]{32}\Z")
 HEX64_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+EVEN_HEX_RE = re.compile(r"\A(?:[0-9a-f]{2})*\Z")
+
+SYNC_PROTOCOL_MAX_HEADER_BYTES = 16_384
+SYNC_PROTOCOL_MIN_KDBX_BYTES = 12
+SYNC_PROTOCOL_MAX_VAULT_BYTES = 67_108_864
+SYNC_PROTOCOL_OPS = frozenset({"hello", "ping", "stat", "get", "put", "subscribe", "unsubscribe"})
+SYNC_PROTOCOL_SERVER_KINDS = frozenset(
+    {"hello_ok", "pong", "stat_ok", "unsubscribe_ok", "get_ok", "error", "changed", "heartbeat"}
+)
+SYNC_PROTOCOL_CLIENT_ERRORS = frozenset(
+    {
+        "header_too_large",
+        "invalid_framing",
+        "invalid_utf8",
+        "duplicate_key",
+        "invalid_json",
+        "unknown_operation",
+        "invalid_vault_name",
+        "invalid_vault_hash",
+        "body_too_small",
+        "body_too_large",
+    }
+)
+SYNC_PROTOCOL_SERVER_ERRORS = frozenset(
+    {
+        "header_too_large",
+        "invalid_framing",
+        "invalid_utf8",
+        "duplicate_key",
+        "invalid_json",
+        "unknown_message_kind",
+        "unsupported_version",
+        "invalid_vault_name",
+        "invalid_vault_hash",
+        "body_too_small",
+        "body_too_large",
+        "inconsistent_body_size",
+        "invalid_vault_stat",
+        "invalid_server_version",
+        "invalid_feature_list",
+        "invalid_error_message",
+        "invalid_error_payload",
+    }
+)
 
 MIN_TIME = -62135596800  # 0001-01-01T00:00:00Z
 MAX_TIME = 253402300799  # 9999-12-31T23:59:59Z
@@ -817,6 +866,203 @@ def validate_bad_input_case(path: Path, data: dict[str, Any]) -> None:
         raise ValidationError(f"{path.name}: request must be a JSON object")
 
 
+def _check_non_empty_str(value: Any, ctx: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValidationError(f"{ctx}: must be a non-empty string")
+    return value
+
+
+def _check_valid_wire_line(value: Any, ctx: str) -> dict[str, Any]:
+    if not isinstance(value, str) or not value.endswith("\n"):
+        raise ValidationError(f"{ctx}: must be a string terminated by '\\n'")
+    raw = value.encode("utf-8")
+    if len(raw) > SYNC_PROTOCOL_MAX_HEADER_BYTES:
+        raise ValidationError(f"{ctx}: exceeds {SYNC_PROTOCOL_MAX_HEADER_BYTES} bytes")
+    payload = raw[:-1]
+    if not payload or any(b < 0x20 or b == 0x7F for b in payload):
+        raise ValidationError(f"{ctx}: payload must be non-empty without ASCII control bytes")
+
+    def no_dup_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        obj: dict[str, Any] = {}
+        for k, v in pairs:
+            if k in obj:
+                raise ValidationError(f"{ctx}: duplicate JSON key {k!r}")
+            obj[k] = v
+        return obj
+
+    try:
+        parsed = json.loads(payload.decode("utf-8"), object_pairs_hook=no_dup_pairs)
+    except json.JSONDecodeError as exc:
+        raise ValidationError(f"{ctx}: invalid JSON: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise ValidationError(f"{ctx}: must be a JSON object")
+    return parsed
+
+
+def _check_optional_u64(value: Any, ctx: str) -> int | None:
+    if value is None:
+        return None
+    if not _is_int(value) or value < 0 or value > U64_MAX:
+        raise ValidationError(f"{ctx}: must be uint64 or null, got {value!r}")
+    return value
+
+
+def _check_optional_body_bytes(value: Any, ctx: str) -> int | None:
+    if value is None:
+        return None
+    if (
+        not _is_int(value)
+        or value < SYNC_PROTOCOL_MIN_KDBX_BYTES
+        or value > SYNC_PROTOCOL_MAX_VAULT_BYTES
+    ):
+        raise ValidationError(
+            f"{ctx}: must be null or int in [{SYNC_PROTOCOL_MIN_KDBX_BYTES}, {SYNC_PROTOCOL_MAX_VAULT_BYTES}]"
+        )
+    return value
+
+
+def _check_invalid_frame_input(vec: dict[str, Any], allowed_errors: frozenset[str], ctx: str) -> None:
+    input_keys = [k for k in ("wire_line", "wire_hex", "padded_line") if k in vec]
+    if len(input_keys) != 1:
+        raise ValidationError(f"{ctx}: must contain exactly one of wire_line, wire_hex, padded_line")
+    expected_keys = {"id", "description", "expected_error", input_keys[0]}
+    _require_exact_keys(vec, expected_keys, ctx)
+
+    err = vec["expected_error"]
+    if not isinstance(err, str) or err not in allowed_errors:
+        raise ValidationError(f"{ctx}.expected_error: unrecognized error {err!r}")
+
+    if "wire_line" in vec:
+        if not isinstance(vec["wire_line"], str):
+            raise ValidationError(f"{ctx}.wire_line: must be string")
+    elif "wire_hex" in vec:
+        hx = vec["wire_hex"]
+        if not isinstance(hx, str) or not EVEN_HEX_RE.match(hx):
+            raise ValidationError(f"{ctx}.wire_hex: must be even-length lowercase hex")
+    else:
+        padded = vec["padded_line"]
+        if not isinstance(padded, dict):
+            raise ValidationError(f"{ctx}.padded_line: must be an object")
+        _require_exact_keys(padded, {"prefix", "suffix", "total_bytes"}, f"{ctx}.padded_line")
+        prefix = padded["prefix"]
+        suffix = padded["suffix"]
+        total = padded["total_bytes"]
+        if not isinstance(prefix, str) or not isinstance(suffix, str):
+            raise ValidationError(f"{ctx}.padded_line: prefix and suffix must be strings")
+        min_len = len(prefix.encode("utf-8")) + len(suffix.encode("utf-8"))
+        if not _is_int(total) or total < min_len or total > 65_536:
+            raise ValidationError(
+                f"{ctx}.padded_line.total_bytes: must be int in [{min_len}, 65536]"
+            )
+
+
+def validate_sync_protocol_cases() -> tuple[int, int]:
+    if not SYNC_PROTOCOL_CASES_DIR.is_dir():
+        raise ValidationError(f"missing directory {SYNC_PROTOCOL_CASES_DIR}")
+
+    json_files = sorted(SYNC_PROTOCOL_CASES_DIR.glob("*.json"))
+    if not json_files:
+        raise ValidationError(f"no JSON files found in {SYNC_PROTOCOL_CASES_DIR}")
+
+    seen_case_ids: set[str] = set()
+    total_vectors = 0
+    for path in json_files:
+        data = _load_strict_json_object(path)
+        _require_exact_keys(data, {"id", "description", "protocol", "kind", "vectors"}, path.name)
+        cid = data["id"]
+        if not isinstance(cid, str) or cid != path.stem:
+            raise ValidationError(
+                f"{path.name}: case id {cid!r} must match filename stem {path.stem!r}"
+            )
+        if cid in seen_case_ids:
+            raise ValidationError(f"{path.name}: duplicate case id {cid!r}")
+        seen_case_ids.add(cid)
+        _check_non_empty_str(data["description"], f"{path.name}:description")
+        if data["protocol"] != "kpwm-sync-v1":
+            raise ValidationError(f"{path.name}: protocol must be 'kpwm-sync-v1'")
+
+        vectors = data["vectors"]
+        if not isinstance(vectors, list) or not vectors:
+            raise ValidationError(f"{path.name}: vectors must be a non-empty list")
+
+        kind = data["kind"]
+        seen_vec_ids: set[str] = set()
+        for i, vec in enumerate(vectors):
+            ctx = f"{path.name}:vectors[{i}]"
+            if not isinstance(vec, dict):
+                raise ValidationError(f"{ctx}: must be an object")
+            vid = _check_non_empty_str(vec.get("id"), f"{ctx}.id")
+            if vid in seen_vec_ids:
+                raise ValidationError(f"{ctx}.id: duplicate vector id {vid!r}")
+            seen_vec_ids.add(vid)
+            _check_non_empty_str(vec.get("description"), f"{ctx}.description")
+
+            if kind == "valid_client_requests":
+                _require_exact_keys(
+                    vec,
+                    {
+                        "id",
+                        "description",
+                        "wire_line",
+                        "canonical_line",
+                        "expected_op",
+                        "expected_id",
+                        "expected_body_bytes",
+                    },
+                    ctx,
+                )
+                _check_valid_wire_line(vec["wire_line"], f"{ctx}.wire_line")
+                _check_valid_wire_line(vec["canonical_line"], f"{ctx}.canonical_line")
+                if vec["expected_op"] not in SYNC_PROTOCOL_OPS:
+                    raise ValidationError(f"{ctx}.expected_op: invalid op {vec['expected_op']!r}")
+                if not _is_int(vec["expected_id"]) or vec["expected_id"] < 0 or vec["expected_id"] > U64_MAX:
+                    raise ValidationError(f"{ctx}.expected_id: must be uint64")
+                _check_optional_body_bytes(vec["expected_body_bytes"], f"{ctx}.expected_body_bytes")
+            elif kind == "valid_server_messages":
+                _require_exact_keys(
+                    vec,
+                    {
+                        "id",
+                        "description",
+                        "wire_line",
+                        "canonical_line",
+                        "expected_kind",
+                        "expected_id",
+                        "expected_body_bytes",
+                    },
+                    ctx,
+                )
+                _check_valid_wire_line(vec["wire_line"], f"{ctx}.wire_line")
+                _check_valid_wire_line(vec["canonical_line"], f"{ctx}.canonical_line")
+                if vec["expected_kind"] not in SYNC_PROTOCOL_SERVER_KINDS:
+                    raise ValidationError(
+                        f"{ctx}.expected_kind: invalid kind {vec['expected_kind']!r}"
+                    )
+                _check_optional_u64(vec["expected_id"], f"{ctx}.expected_id")
+                _check_optional_body_bytes(vec["expected_body_bytes"], f"{ctx}.expected_body_bytes")
+            elif kind in ("invalid_vault_names", "invalid_hashes"):
+                _require_exact_keys(vec, {"id", "description", "value"}, ctx)
+                if not isinstance(vec["value"], str):
+                    raise ValidationError(f"{ctx}.value: must be string")
+            elif kind == "invalid_client_frames":
+                _check_invalid_frame_input(vec, SYNC_PROTOCOL_CLIENT_ERRORS, ctx)
+            elif kind == "invalid_server_frames":
+                _check_invalid_frame_input(vec, SYNC_PROTOCOL_SERVER_ERRORS, ctx)
+            elif kind == "kdbx_headers":
+                _require_exact_keys(vec, {"id", "description", "bytes_hex", "valid"}, ctx)
+                hx = vec["bytes_hex"]
+                if not isinstance(hx, str) or not EVEN_HEX_RE.match(hx):
+                    raise ValidationError(f"{ctx}.bytes_hex: must be even-length lowercase hex")
+                if not _is_bool(vec["valid"]):
+                    raise ValidationError(f"{ctx}.valid: must be bool")
+            else:
+                raise ValidationError(f"{path.name}: unknown sync-protocol kind {kind!r}")
+
+        total_vectors += len(vectors)
+
+    return len(json_files), total_vectors
+
+
 def main() -> int:
     if not CASES_DIR.is_dir():
         print(f"ERROR: {CASES_DIR} does not exist", file=sys.stderr)
@@ -871,15 +1117,18 @@ def main() -> int:
             else:
                 raise ValidationError(f"{path.name}: unknown kind {kind!r}")
 
+        sp_file_count, sp_vector_count = validate_sync_protocol_cases()
+
     except ValidationError as exc:
         print(f"VALIDATION FAILED: {exc}", file=sys.stderr)
         return 1
 
     print(
         f"OK: validated fingerprints.json ({fp_count} vectors), "
-        f"{two_dev_count} two_device cases, {three_dev_count} three_device cases, and "
+        f"{two_dev_count} two_device cases, {three_dev_count} three_device cases, "
         f"{bad_input_count} bad_input cases "
-        f"({two_dev_count + three_dev_count + bad_input_count} merge cases total)."
+        f"({two_dev_count + three_dev_count + bad_input_count} merge cases total), and "
+        f"{sp_file_count} sync-protocol case files ({sp_vector_count} vectors)."
     )
     return 0
 

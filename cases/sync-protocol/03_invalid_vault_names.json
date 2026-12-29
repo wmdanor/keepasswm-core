@@ -1,0 +1,113 @@
+{
+  "id": "03_invalid_vault_names",
+  "description": "VaultName values that must be rejected to prevent path traversal and hidden-file access.",
+  "protocol": "kpwm-sync-v1",
+  "kind": "invalid_vault_names",
+  "vectors": [
+    {
+      "id": "empty",
+      "description": "Empty string.",
+      "value": ""
+    },
+    {
+      "id": "parent_traversal",
+      "description": "Relative parent directory traversal.",
+      "value": "../secret.kdbx"
+    },
+    {
+      "id": "backups_dir_dot_prefix",
+      "description": "Hidden .backups directory path.",
+      "value": ".backups/a.kdbx"
+    },
+    {
+      "id": "hidden_dotfile",
+      "description": "Leading dot hidden file.",
+      "value": ".hidden.kdbx"
+    },
+    {
+      "id": "syncd_lockfile",
+      "description": "Server lockfile hidden name.",
+      "value": ".keepasswm-syncd.lock"
+    },
+    {
+      "id": "bare_extension",
+      "description": "Only .kdbx without leading alphanumeric character.",
+      "value": ".kdbx"
+    },
+    {
+      "id": "forward_slash",
+      "description": "Subdirectory path with forward slash.",
+      "value": "a/b.kdbx"
+    },
+    {
+      "id": "backslash",
+      "description": "Windows-style path separator.",
+      "value": "a\\b.kdbx"
+    },
+    {
+      "id": "wrong_extension",
+      "description": "Non-kdbx file extension.",
+      "value": "vault.txt"
+    },
+    {
+      "id": "uppercase_extension",
+      "description": "Case-sensitive .kdbx extension violated.",
+      "value": "vault.KDBX"
+    },
+    {
+      "id": "over_max_length_129",
+      "description": "129-byte vault name exceeding MAX_VAULT_NAME_BYTES (128).",
+      "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.kdbx"
+    },
+    {
+      "id": "double_dot_middle",
+      "description": "Consecutive dots inside filename.",
+      "value": "a..b.kdbx"
+    },
+    {
+      "id": "double_dot_before_ext",
+      "description": "Consecutive dots immediately before extension.",
+      "value": "a..kdbx"
+    },
+    {
+      "id": "leading_hyphen",
+      "description": "Leading hyphen forbidden (must start with ASCII alphanumeric).",
+      "value": "-vault.kdbx"
+    },
+    {
+      "id": "leading_underscore",
+      "description": "Leading underscore forbidden (must start with ASCII alphanumeric).",
+      "value": "_vault.kdbx"
+    },
+    {
+      "id": "embedded_space",
+      "description": "ASCII space inside filename.",
+      "value": "my vault.kdbx"
+    },
+    {
+      "id": "trailing_space",
+      "description": "Trailing whitespace after .kdbx.",
+      "value": "vault.kdbx "
+    },
+    {
+      "id": "embedded_nul",
+      "description": "NUL byte inside filename.",
+      "value": "a\u0000b.kdbx"
+    },
+    {
+      "id": "embedded_newline",
+      "description": "Line feed control character inside filename.",
+      "value": "a\nb.kdbx"
+    },
+    {
+      "id": "non_ascii",
+      "description": "Non-ASCII UTF-8 character inside filename.",
+      "value": "café.kdbx"
+    },
+    {
+      "id": "trailing_dot",
+      "description": "Trailing dot after .kdbx suffix.",
+      "value": "vault.kdbx."
+    }
+  ]
+}

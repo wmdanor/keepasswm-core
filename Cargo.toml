@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ffi", "crates/merge"]
+members = ["crates/ffi", "crates/merge", "crates/sync_protocol"]
 
 [workspace.package]
 edition = "2024"

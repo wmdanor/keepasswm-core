@@ -1,0 +1,107 @@
+{
+  "id": "01_valid_client_requests",
+  "description": "Valid kpwm-sync-v1 client request frames covering every operation and boundary value.",
+  "protocol": "kpwm-sync-v1",
+  "kind": "valid_client_requests",
+  "vectors": [
+    {
+      "id": "hello_v1",
+      "description": "Standard v1 protocol handshake.",
+      "wire_line": "{\"op\":\"hello\",\"id\":1,\"v\":1}\n",
+      "canonical_line": "{\"op\":\"hello\",\"id\":1,\"v\":1}\n",
+      "expected_op": "hello",
+      "expected_id": 1,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "hello_future_v2",
+      "description": "Hello with future version parses cleanly so server can reply unsupported_version.",
+      "wire_line": "{\"op\":\"hello\",\"id\":2,\"v\":2}\n",
+      "canonical_line": "{\"op\":\"hello\",\"id\":2,\"v\":2}\n",
+      "expected_op": "hello",
+      "expected_id": 2,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "ping_zero_id",
+      "description": "Ping request with id 0.",
+      "wire_line": "{\"op\":\"ping\",\"id\":0}\n",
+      "canonical_line": "{\"op\":\"ping\",\"id\":0}\n",
+      "expected_op": "ping",
+      "expected_id": 0,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "ping_spaced_json",
+      "description": "Ping request with ASCII 0x20 structural spaces and reordered keys.",
+      "wire_line": "{ \"id\" : 9007199254740991 , \"op\" : \"ping\" }\n",
+      "canonical_line": "{\"op\":\"ping\",\"id\":9007199254740991}\n",
+      "expected_op": "ping",
+      "expected_id": 9007199254740991,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "stat_min_vault_name",
+      "description": "Stat request with shortest valid VaultName (6 bytes: a.kdbx).",
+      "wire_line": "{\"op\":\"stat\",\"id\":3,\"vault\":\"a.kdbx\"}\n",
+      "canonical_line": "{\"op\":\"stat\",\"id\":3,\"vault\":\"a.kdbx\"}\n",
+      "expected_op": "stat",
+      "expected_id": 3,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "stat_max_vault_name",
+      "description": "Stat request with maximum-length 128-byte VaultName containing allowed punctuation.",
+      "wire_line": "{\"op\":\"stat\",\"id\":4,\"vault\":\"A0_b-1.c2_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.kdbx\"}\n",
+      "canonical_line": "{\"op\":\"stat\",\"id\":4,\"vault\":\"A0_b-1.c2_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.kdbx\"}\n",
+      "expected_op": "stat",
+      "expected_id": 4,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "get_standard",
+      "description": "Get request for standard vault name.",
+      "wire_line": "{\"op\":\"get\",\"id\":5,\"vault\":\"personal-2026_v1.kdbx\"}\n",
+      "canonical_line": "{\"op\":\"get\",\"id\":5,\"vault\":\"personal-2026_v1.kdbx\"}\n",
+      "expected_op": "get",
+      "expected_id": 5,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "put_initial_create_min_body",
+      "description": "Put creating a new vault (expected_sha256: null) at MIN_KDBX_BYTES (12).",
+      "wire_line": "{\"op\":\"put\",\"id\":6,\"vault\":\"personal.kdbx\",\"expected_sha256\":null,\"body_bytes\":12}\n",
+      "canonical_line": "{\"op\":\"put\",\"id\":6,\"vault\":\"personal.kdbx\",\"expected_sha256\":null,\"body_bytes\":12}\n",
+      "expected_op": "put",
+      "expected_id": 6,
+      "expected_body_bytes": 12
+    },
+    {
+      "id": "put_cas_update_max_body",
+      "description": "Put updating an existing vault with expected_sha256 at MAX_VAULT_BYTES (67108864).",
+      "wire_line": "{\"op\":\"put\",\"id\":7,\"vault\":\"work.vault.kdbx\",\"expected_sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"body_bytes\":67108864}\n",
+      "canonical_line": "{\"op\":\"put\",\"id\":7,\"vault\":\"work.vault.kdbx\",\"expected_sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"body_bytes\":67108864}\n",
+      "expected_op": "put",
+      "expected_id": 7,
+      "expected_body_bytes": 67108864
+    },
+    {
+      "id": "subscribe_standard",
+      "description": "Subscribe request for push notifications.",
+      "wire_line": "{\"op\":\"subscribe\",\"id\":8,\"vault\":\"personal.kdbx\"}\n",
+      "canonical_line": "{\"op\":\"subscribe\",\"id\":8,\"vault\":\"personal.kdbx\"}\n",
+      "expected_op": "subscribe",
+      "expected_id": 8,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "unsubscribe_standard",
+      "description": "Unsubscribe request.",
+      "wire_line": "{\"op\":\"unsubscribe\",\"id\":9,\"vault\":\"personal.kdbx\"}\n",
+      "canonical_line": "{\"op\":\"unsubscribe\",\"id\":9,\"vault\":\"personal.kdbx\"}\n",
+      "expected_op": "unsubscribe",
+      "expected_id": 9,
+      "expected_body_bytes": null
+    }
+  ]
+}

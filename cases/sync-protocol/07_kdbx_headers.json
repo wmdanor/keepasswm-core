@@ -1,0 +1,128 @@
+{
+  "id": "07_kdbx_headers",
+  "description": "KDBX binary magic header validation vectors (KDBX 4, KDBX 3, KDBX 2, truncated, and non-KDBX).",
+  "protocol": "kpwm-sync-v1",
+  "kind": "kdbx_headers",
+  "vectors": [
+    {
+      "id": "valid_kdbx4_0_minimal_12",
+      "description": "Valid minimal 12-byte KDBX 4.0 header.",
+      "bytes_hex": "03d9a29a67fb4bb500000400",
+      "valid": true
+    },
+    {
+      "id": "valid_kdbx4_1_with_payload",
+      "description": "Valid KDBX 4.1 header followed by encrypted payload bytes.",
+      "bytes_hex": "03d9a29a67fb4bb501000400deadbeef01020304",
+      "valid": true
+    },
+    {
+      "id": "valid_kdbx3_1_minimal_12",
+      "description": "Valid minimal 12-byte KDBX 3.1 header.",
+      "bytes_hex": "03d9a29a67fb4bb501000300",
+      "valid": true
+    },
+    {
+      "id": "valid_kdbx2_prerelease_minimal_12",
+      "description": "Valid minimal 12-byte KDBX 2 pre-release header (secondary sig 66fb4bb5).",
+      "bytes_hex": "03d9a29a66fb4bb500000200",
+      "valid": true
+    },
+    {
+      "id": "valid_kdbx2_with_payload",
+      "description": "Valid KDBX 2 header with trailing bytes.",
+      "bytes_hex": "03d9a29a66fb4bb500000200cafebabe",
+      "valid": true
+    },
+    {
+      "id": "invalid_empty",
+      "description": "Empty 0-byte payload.",
+      "bytes_hex": "",
+      "valid": false
+    },
+    {
+      "id": "invalid_truncated_4_bytes",
+      "description": "Truncated after primary signature (4 bytes).",
+      "bytes_hex": "03d9a29a",
+      "valid": false
+    },
+    {
+      "id": "invalid_truncated_8_bytes",
+      "description": "Truncated after secondary signature (8 bytes).",
+      "bytes_hex": "03d9a29a67fb4bb5",
+      "valid": false
+    },
+    {
+      "id": "invalid_truncated_11_bytes",
+      "description": "11-byte header (1 byte short of MIN_KDBX_BYTES).",
+      "bytes_hex": "03d9a29a67fb4bb5000004",
+      "valid": false
+    },
+    {
+      "id": "invalid_kdb1_legacy_sig",
+      "description": "KeePass 1.x .kdb secondary signature (65fb4bb5) rejected.",
+      "bytes_hex": "03d9a29a65fb4bb500000100",
+      "valid": false
+    },
+    {
+      "id": "invalid_wrong_primary_byte0",
+      "description": "Primary signature byte 0 corrupted.",
+      "bytes_hex": "04d9a29a67fb4bb500000400",
+      "valid": false
+    },
+    {
+      "id": "invalid_wrong_primary_byte1",
+      "description": "Primary signature byte 1 corrupted.",
+      "bytes_hex": "03daa29a67fb4bb500000400",
+      "valid": false
+    },
+    {
+      "id": "invalid_wrong_primary_byte2",
+      "description": "Primary signature byte 2 corrupted.",
+      "bytes_hex": "03d9a39a67fb4bb500000400",
+      "valid": false
+    },
+    {
+      "id": "invalid_wrong_primary_byte3",
+      "description": "Primary signature byte 3 corrupted.",
+      "bytes_hex": "03d9a29b67fb4bb500000400",
+      "valid": false
+    },
+    {
+      "id": "invalid_wrong_secondary_byte0",
+      "description": "Secondary signature byte 0 outside {0x66, 0x67}.",
+      "bytes_hex": "03d9a29a68fb4bb500000400",
+      "valid": false
+    },
+    {
+      "id": "invalid_wrong_secondary_byte1",
+      "description": "Secondary signature byte 1 corrupted.",
+      "bytes_hex": "03d9a29a67fc4bb500000400",
+      "valid": false
+    },
+    {
+      "id": "invalid_wrong_secondary_byte2",
+      "description": "Secondary signature byte 2 corrupted.",
+      "bytes_hex": "03d9a29a67fb4cb500000400",
+      "valid": false
+    },
+    {
+      "id": "invalid_wrong_secondary_byte3",
+      "description": "Secondary signature byte 3 corrupted.",
+      "bytes_hex": "03d9a29a67fb4bb600000400",
+      "valid": false
+    },
+    {
+      "id": "invalid_random_ascii_text",
+      "description": "Plain ASCII text file rejected.",
+      "bytes_hex": "48656c6c6f2c20776f726c64210a",
+      "valid": false
+    },
+    {
+      "id": "invalid_zip_magic",
+      "description": "ZIP archive header rejected.",
+      "bytes_hex": "504b030414000000080000000000",
+      "valid": false
+    }
+  ]
+}
