@@ -1,0 +1,116 @@
+{
+  "id": "01_valid_client_requests",
+  "description": "Valid kpwm-sync-v1 Protobuf client request frames covering every operation and boundary value.",
+  "protocol": "kpwm-sync-v1",
+  "kind": "valid_client_requests",
+  "vectors": [
+    {
+      "id": "hello_v1",
+      "description": "Standard v1 protocol handshake.",
+      "framed_hex": "00000006080112020801",
+      "payload_hex": "080112020801",
+      "expected_op": "hello",
+      "expected_id": 1,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "hello_future_v2",
+      "description": "Hello with future version parses cleanly so server can reply unsupported_version.",
+      "framed_hex": "00000006080212020802",
+      "payload_hex": "080212020802",
+      "expected_op": "hello",
+      "expected_id": 2,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "hello_zero_version",
+      "description": "Hello with version 0 parses cleanly so server can reply unsupported_version.",
+      "framed_hex": "00000004080a1200",
+      "payload_hex": "080a1200",
+      "expected_op": "hello",
+      "expected_id": 10,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "ping_zero_id",
+      "description": "Ping request with id 0 (omitted on wire in proto3; frame payload is still non-empty).",
+      "framed_hex": "000000021a00",
+      "payload_hex": "1a00",
+      "expected_op": "ping",
+      "expected_id": 0,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "ping_max_u64_id",
+      "description": "Ping request with full u64::MAX RequestId (lossless 64-bit varint in Protobuf).",
+      "framed_hex": "0000000d08ffffffffffffffffff011a00",
+      "payload_hex": "08ffffffffffffffffff011a00",
+      "expected_op": "ping",
+      "expected_id": 18446744073709551615,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "stat_min_vault_name",
+      "description": "Stat request with shortest valid VaultName (6 bytes: a.kdbx).",
+      "framed_hex": "0000000c080322080a06612e6b646278",
+      "payload_hex": "080322080a06612e6b646278",
+      "expected_op": "stat",
+      "expected_id": 3,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "stat_max_vault_name",
+      "description": "Stat request with maximum-length 128-byte VaultName containing allowed punctuation.",
+      "framed_hex": "0000008808042283010a800141305f622d312e63325f61616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161612e6b646278",
+      "payload_hex": "08042283010a800141305f622d312e63325f61616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161612e6b646278",
+      "expected_op": "stat",
+      "expected_id": 4,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "get_standard",
+      "description": "Get request for standard vault name.",
+      "framed_hex": "0000001b08052a170a15706572736f6e616c2d323032365f76312e6b646278",
+      "payload_hex": "08052a170a15706572736f6e616c2d323032365f76312e6b646278",
+      "expected_op": "get",
+      "expected_id": 5,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "put_initial_create_min_body",
+      "description": "Put creating a new vault (expected_sha256 absent) at MIN_KDBX_BYTES (12).",
+      "framed_hex": "00000015080632110a0d706572736f6e616c2e6b646278180c",
+      "payload_hex": "080632110a0d706572736f6e616c2e6b646278180c",
+      "expected_op": "put",
+      "expected_id": 6,
+      "expected_body_bytes": 12
+    },
+    {
+      "id": "put_cas_update_max_body",
+      "description": "Put updating an existing vault with 32-byte expected_sha256 at MAX_VAULT_BYTES (67108864).",
+      "framed_hex": "0000003c080732380a0f776f726b2e7661756c742e6b64627812200123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef1880808020",
+      "payload_hex": "080732380a0f776f726b2e7661756c742e6b64627812200123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef1880808020",
+      "expected_op": "put",
+      "expected_id": 7,
+      "expected_body_bytes": 67108864
+    },
+    {
+      "id": "subscribe_standard",
+      "description": "Subscribe request for push notifications.",
+      "framed_hex": "0000001308083a0f0a0d706572736f6e616c2e6b646278",
+      "payload_hex": "08083a0f0a0d706572736f6e616c2e6b646278",
+      "expected_op": "subscribe",
+      "expected_id": 8,
+      "expected_body_bytes": null
+    },
+    {
+      "id": "unsubscribe_standard",
+      "description": "Unsubscribe request.",
+      "framed_hex": "000000130809420f0a0d706572736f6e616c2e6b646278",
+      "payload_hex": "0809420f0a0d706572736f6e616c2e6b646278",
+      "expected_op": "unsubscribe",
+      "expected_id": 9,
+      "expected_body_bytes": null
+    }
+  ]
+}

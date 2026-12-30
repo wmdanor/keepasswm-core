@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ffi", "crates/merge"]
+members = ["crates/ffi", "crates/merge", "crates/sync_protocol"]
 
 [workspace.package]
 edition = "2024"
@@ -10,7 +10,9 @@ repository = "https://github.com/wmdanor/keepasswm-core"
 publish = false
 
 [workspace.dependencies]
+base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
 proptest = { version = "1.12", default-features = false, features = ["std"] }
+prost = { version = "0.14.6", default-features = false, features = ["std", "derive"] }
 serde = { version = "1.0.230", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 

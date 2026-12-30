@@ -35,7 +35,12 @@ int main(void) {
         return 1;
     }
     if (!assert_contains(out_ptr, out_len, "\"core.ping\"") ||
-        !assert_contains(out_ptr, out_len, "\"merge.plan\"")) {
+        !assert_contains(out_ptr, out_len, "\"merge.plan\"") ||
+        !assert_contains(out_ptr, out_len, "\"sync.encode_client_request\"") ||
+        !assert_contains(out_ptr, out_len, "\"sync.decode_server_payload\"") ||
+        !assert_contains(out_ptr, out_len, "\"sync.decode_server_frame\"") ||
+        !assert_contains(out_ptr, out_len, "\"sync.validate_vault_name\"") ||
+        !assert_contains(out_ptr, out_len, "\"sync.validate_kdbx_header\"")) {
         fprintf(stderr, "kpwm_core_version missing expected operations\n");
         (void)kpwm_core_free(out_ptr, out_len);
         return 1;
@@ -150,6 +155,175 @@ int main(void) {
     /* 7. kpwm_core_free(NULL, 0) is a safe no-op */
     if (kpwm_core_free(NULL, 0) != KPWM_STATUS_OK) {
         fprintf(stderr, "kpwm_core_free(NULL, 0) failed\n");
+        return 1;
+    }
+
+    /* 8. sync.encode_client_request with u64::MAX RequestId */
+    const char *sync_encode_req =
+        "{\"op\":\"sync.encode_client_request\",\"rules\":1,\"input\":{"
+        "\"op\":\"ping\",\"id\":\"18446744073709551615\"}}";
+    out_ptr = NULL;
+    out_len = 0;
+    status = kpwm_core_call(
+        (const uint8_t *)sync_encode_req, strlen(sync_encode_req), &out_ptr, &out_len);
+    if (status != KPWM_STATUS_OK || out_ptr == NULL || out_len == 0) {
+        fprintf(stderr, "sync.encode_client_request failed: status=%d\n", status);
+        return 1;
+    }
+    if (!assert_contains(out_ptr, out_len, "\"ok\":true") ||
+        !assert_contains(out_ptr, out_len, "\"frame_b64\":\"AAAADQj///////////8BGgA=\"")) {
+        fprintf(stderr, "sync.encode_client_request response mismatch\n");
+        (void)kpwm_core_free(out_ptr, out_len);
+        return 1;
+    }
+    if (kpwm_core_free(out_ptr, out_len) != KPWM_STATUS_OK) {
+        fprintf(stderr, "kpwm_core_free failed after sync.encode_client_request\n");
+        return 1;
+    }
+
+    /* 9. sync.decode_server_payload (hello_ok_with_features vector) */
+    const char *sync_decode_payload_req =
+        "{\"op\":\"sync.decode_server_payload\",\"rules\":1,\"input\":{"
+        "\"payload_b64\":\"CAESPggBEhVrZWVwYXNzd20tc3luY2QvMC4xLjAYgICAICIJc3Vic2NyaWJlIgphdG9taWMtcHV0IgdiYWNrdXBz\"}}";
+    out_ptr = NULL;
+    out_len = 0;
+    status = kpwm_core_call(
+        (const uint8_t *)sync_decode_payload_req,
+        strlen(sync_decode_payload_req),
+        &out_ptr,
+        &out_len);
+    if (status != KPWM_STATUS_OK || out_ptr == NULL || out_len == 0) {
+        fprintf(stderr, "sync.decode_server_payload failed: status=%d\n", status);
+        return 1;
+    }
+    if (!assert_contains(out_ptr, out_len, "\"ok\":true") ||
+        !assert_contains(out_ptr, out_len, "\"kind\":\"hello_ok\"") ||
+        !assert_contains(out_ptr, out_len, "\"max_vault_bytes\":\"67108864\"")) {
+        fprintf(stderr, "sync.decode_server_payload response mismatch\n");
+        (void)kpwm_core_free(out_ptr, out_len);
+        return 1;
+    }
+    if (kpwm_core_free(out_ptr, out_len) != KPWM_STATUS_OK) {
+        fprintf(stderr, "kpwm_core_free failed after sync.decode_server_payload\n");
+        return 1;
+    }
+
+    /* 10. sync.decode_server_frame (error_conflict_present vector + oversized prefix rejection) */
+    const char *sync_decode_frame_req =
+        "{\"op\":\"sync.decode_server_frame\",\"rules\":1,\"input\":{"
+        "\"frame_b64\":\"AAAASggPOkYIBxITdmF1bHQgaGFzaCBtaXNtYXRjaBotCAESIBERERERERERERERERERERERERERERERERERERERERERGIBAINTrtsoG\"}}";
+    out_ptr = NULL;
+    out_len = 0;
+    status = kpwm_core_call(
+        (const uint8_t *)sync_decode_frame_req,
+        strlen(sync_decode_frame_req),
+        &out_ptr,
+        &out_len);
+    if (status != KPWM_STATUS_OK || out_ptr == NULL || out_len == 0) {
+        fprintf(stderr, "sync.decode_server_frame failed: status=%d\n", status);
+        return 1;
+    }
+    if (!assert_contains(out_ptr, out_len, "\"ok\":true") ||
+        !assert_contains(out_ptr, out_len, "\"kind\":\"error\"") ||
+        !assert_contains(out_ptr, out_len, "\"code\":\"conflict\"") ||
+        !assert_contains(out_ptr, out_len, "\"exists\":true")) {
+        fprintf(stderr, "sync.decode_server_frame response mismatch\n");
+        (void)kpwm_core_free(out_ptr, out_len);
+        return 1;
+    }
+    if (kpwm_core_free(out_ptr, out_len) != KPWM_STATUS_OK) {
+        fprintf(stderr, "kpwm_core_free failed after sync.decode_server_frame\n");
+        return 1;
+    }
+
+    const char *sync_oversized_frame_req =
+        "{\"op\":\"sync.decode_server_frame\",\"rules\":1,\"input\":{\"frame_b64\":\"AABAAQ==\"}}";
+    out_ptr = NULL;
+    out_len = 0;
+    status = kpwm_core_call(
+        (const uint8_t *)sync_oversized_frame_req,
+        strlen(sync_oversized_frame_req),
+        &out_ptr,
+        &out_len);
+    if (status != KPWM_STATUS_OK || out_ptr == NULL || out_len == 0) {
+        fprintf(stderr, "sync.decode_server_frame oversized prefix failed: status=%d\n", status);
+        return 1;
+    }
+    if (!assert_contains(out_ptr, out_len, "\"ok\":false") ||
+        !assert_contains(out_ptr, out_len, "\"error\":\"header_too_large\"")) {
+        fprintf(stderr, "sync.decode_server_frame oversized prefix mismatch\n");
+        (void)kpwm_core_free(out_ptr, out_len);
+        return 1;
+    }
+    if (kpwm_core_free(out_ptr, out_len) != KPWM_STATUS_OK) {
+        fprintf(stderr, "kpwm_core_free failed after oversized frame\n");
+        return 1;
+    }
+
+    /* 11. sync.validate_vault_name (valid & traversal rejected) */
+    const char *sync_vault_ok =
+        "{\"op\":\"sync.validate_vault_name\",\"rules\":1,\"input\":{\"vault\":\"personal.kdbx\"}}";
+    out_ptr = NULL;
+    out_len = 0;
+    status = kpwm_core_call(
+        (const uint8_t *)sync_vault_ok, strlen(sync_vault_ok), &out_ptr, &out_len);
+    if (status != KPWM_STATUS_OK || !assert_contains(out_ptr, out_len, "\"valid\":true") ||
+        !assert_contains(out_ptr, out_len, "\"error\":null")) {
+        fprintf(stderr, "sync.validate_vault_name valid check failed\n");
+        (void)kpwm_core_free(out_ptr, out_len);
+        return 1;
+    }
+    (void)kpwm_core_free(out_ptr, out_len);
+
+    const char *sync_vault_bad =
+        "{\"op\":\"sync.validate_vault_name\",\"rules\":1,\"input\":{\"vault\":\"../secret.kdbx\"}}";
+    out_ptr = NULL;
+    out_len = 0;
+    status = kpwm_core_call(
+        (const uint8_t *)sync_vault_bad, strlen(sync_vault_bad), &out_ptr, &out_len);
+    if (status != KPWM_STATUS_OK || !assert_contains(out_ptr, out_len, "\"valid\":false") ||
+        !assert_contains(out_ptr, out_len, "\"error\":\"invalid_vault_name\"")) {
+        fprintf(stderr, "sync.validate_vault_name invalid check failed\n");
+        (void)kpwm_core_free(out_ptr, out_len);
+        return 1;
+    }
+    (void)kpwm_core_free(out_ptr, out_len);
+
+    /* 12. sync.validate_kdbx_header (valid KDBX 4, invalid KDB 1, invalid base64) */
+    const char *sync_kdbx_ok =
+        "{\"op\":\"sync.validate_kdbx_header\",\"rules\":1,\"input\":{\"header_b64\":\"A9mimmf7S7UAAAQA\"}}";
+    out_ptr = NULL;
+    out_len = 0;
+    status = kpwm_core_call(
+        (const uint8_t *)sync_kdbx_ok, strlen(sync_kdbx_ok), &out_ptr, &out_len);
+    if (status != KPWM_STATUS_OK || !assert_contains(out_ptr, out_len, "\"valid\":true")) {
+        fprintf(stderr, "sync.validate_kdbx_header valid check failed\n");
+        (void)kpwm_core_free(out_ptr, out_len);
+        return 1;
+    }
+    (void)kpwm_core_free(out_ptr, out_len);
+
+    const char *sync_kdbx_bad =
+        "{\"op\":\"sync.validate_kdbx_header\",\"rules\":1,\"input\":{\"header_b64\":\"A9mimmX7S7UAAAEA\"}}";
+    out_ptr = NULL;
+    out_len = 0;
+    status = kpwm_core_call(
+        (const uint8_t *)sync_kdbx_bad, strlen(sync_kdbx_bad), &out_ptr, &out_len);
+    if (status != KPWM_STATUS_OK || !assert_contains(out_ptr, out_len, "\"valid\":false")) {
+        fprintf(stderr, "sync.validate_kdbx_header invalid check failed\n");
+        (void)kpwm_core_free(out_ptr, out_len);
+        return 1;
+    }
+    (void)kpwm_core_free(out_ptr, out_len);
+
+    const char *sync_bad_b64 =
+        "{\"op\":\"sync.validate_kdbx_header\",\"rules\":1,\"input\":{\"header_b64\":\"not-base64!!!\"}}";
+    out_ptr = NULL;
+    out_len = 123;
+    status = kpwm_core_call(
+        (const uint8_t *)sync_bad_b64, strlen(sync_bad_b64), &out_ptr, &out_len);
+    if (status != KPWM_STATUS_BAD_INPUT || out_ptr != NULL || out_len != 0) {
+        fprintf(stderr, "sync.validate_kdbx_header bad base64 check failed: status=%d\n", status);
         return 1;
     }
 

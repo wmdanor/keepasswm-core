@@ -87,13 +87,22 @@ where
     }
 }
 
-fn deserialize_json_object<'de, T>(raw: &'de str) -> Result<T, Status>
+pub(crate) fn deserialize_json_object<'de, T>(raw: &'de str) -> Result<T, Status>
 where
     T: Deserialize<'de>,
 {
     serde_json::from_str::<JsonObject<T>>(raw)
         .map(|wrapper| wrapper.0)
         .map_err(|_| Status::BadInput)
+}
+
+pub(crate) fn serialize_response<T: Serialize>(
+    op: &'static str,
+    rules: u32,
+    output: T,
+) -> Result<Vec<u8>, Status> {
+    let response = ResponseEnvelope { op, rules, output };
+    serde_json::to_vec(&response).map_err(|_| Status::InternalError)
 }
 
 #[derive(Debug, Serialize)]
@@ -117,6 +126,26 @@ static SUPPORTED_OPERATIONS: &[OperationInfo] = &[
     OperationInfo {
         op: MERGE_PLAN_OP,
         rules: &[MERGE_PLAN_RULES_VERSION],
+    },
+    OperationInfo {
+        op: crate::sync::SYNC_ENCODE_CLIENT_REQUEST_OP,
+        rules: &[crate::sync::SYNC_PROTOCOL_RULES_VERSION],
+    },
+    OperationInfo {
+        op: crate::sync::SYNC_DECODE_SERVER_PAYLOAD_OP,
+        rules: &[crate::sync::SYNC_PROTOCOL_RULES_VERSION],
+    },
+    OperationInfo {
+        op: crate::sync::SYNC_DECODE_SERVER_FRAME_OP,
+        rules: &[crate::sync::SYNC_PROTOCOL_RULES_VERSION],
+    },
+    OperationInfo {
+        op: crate::sync::SYNC_VALIDATE_VAULT_NAME_OP,
+        rules: &[crate::sync::SYNC_PROTOCOL_RULES_VERSION],
+    },
+    OperationInfo {
+        op: crate::sync::SYNC_VALIDATE_KDBX_HEADER_OP,
+        rules: &[crate::sync::SYNC_PROTOCOL_RULES_VERSION],
     },
 ];
 
@@ -174,6 +203,21 @@ pub fn dispatch_json(input_bytes: &[u8]) -> Result<Vec<u8>, Status> {
     match (envelope.op.as_str(), envelope.rules) {
         (CORE_PING_OP, CORE_PING_RULES_VERSION) => handle_core_ping(envelope.input.get()),
         (MERGE_PLAN_OP, MERGE_PLAN_RULES_VERSION) => handle_merge_plan(envelope.input.get()),
+        (crate::sync::SYNC_ENCODE_CLIENT_REQUEST_OP, crate::sync::SYNC_PROTOCOL_RULES_VERSION) => {
+            crate::sync::handle_encode_client_request(envelope.input.get())
+        }
+        (crate::sync::SYNC_DECODE_SERVER_PAYLOAD_OP, crate::sync::SYNC_PROTOCOL_RULES_VERSION) => {
+            crate::sync::handle_decode_server_payload(envelope.input.get())
+        }
+        (crate::sync::SYNC_DECODE_SERVER_FRAME_OP, crate::sync::SYNC_PROTOCOL_RULES_VERSION) => {
+            crate::sync::handle_decode_server_frame(envelope.input.get())
+        }
+        (crate::sync::SYNC_VALIDATE_VAULT_NAME_OP, crate::sync::SYNC_PROTOCOL_RULES_VERSION) => {
+            crate::sync::handle_validate_vault_name(envelope.input.get())
+        }
+        (crate::sync::SYNC_VALIDATE_KDBX_HEADER_OP, crate::sync::SYNC_PROTOCOL_RULES_VERSION) => {
+            crate::sync::handle_validate_kdbx_header(envelope.input.get())
+        }
         _ => Err(Status::UnknownOp),
     }
 }
@@ -192,26 +236,20 @@ fn handle_core_ping(raw_input: &str) -> Result<Vec<u8>, Status> {
         return Err(Status::BadInput);
     }
 
-    let response = ResponseEnvelope {
-        op: CORE_PING_OP,
-        rules: CORE_PING_RULES_VERSION,
-        output: PingOutput {
+    serialize_response(
+        CORE_PING_OP,
+        CORE_PING_RULES_VERSION,
+        PingOutput {
             message: input.message,
         },
-    };
-    serde_json::to_vec(&response).map_err(|_| Status::InternalError)
+    )
 }
 
 fn handle_merge_plan(raw_input: &str) -> Result<Vec<u8>, Status> {
     let input: MergeInput = serde_json::from_str(raw_input).map_err(|_| Status::BadInput)?;
     let output = keepasswm_core_merge::plan_merge(&input).map_err(|_| Status::BadInput)?;
 
-    let response = ResponseEnvelope {
-        op: MERGE_PLAN_OP,
-        rules: MERGE_PLAN_RULES_VERSION,
-        output,
-    };
-    serde_json::to_vec(&response).map_err(|_| Status::InternalError)
+    serialize_response(MERGE_PLAN_OP, MERGE_PLAN_RULES_VERSION, output)
 }
 
 #[cfg(test)]
