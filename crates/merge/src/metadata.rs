@@ -1037,22 +1037,20 @@ fn custom_data_side_matches(
     merged_deleted: &[DeletedCustomData],
     side: Side,
 ) -> bool {
-    let side_live_count = live_by_id
-        .values()
-        .filter(|sides| side_value(sides, side).is_some())
-        .count();
-    let live_matches = side_live_count == merged_entries.len()
-        && merged_entries.iter().all(|item| {
-            live_by_id
-                .get(&item.key_id)
-                .and_then(|sides| side_value(sides, side))
-                .is_some_and(|s| s.time == item.time && s.value_digest == item.value_digest)
-        });
-    let deleted_matches = side_del.len() == merged_deleted.len()
-        && merged_deleted
-            .iter()
-            .all(|d| side_del.get(&d.key_id) == Some(&d.time));
-    live_matches && deleted_matches
+    let side_live: Vec<(Digest, Option<UnixSeconds>, Digest)> = live_by_id
+        .iter()
+        .filter_map(|(&key_id, sides)| {
+            side_value(sides, side).map(|s| (key_id, s.time, s.value_digest))
+        })
+        .collect();
+    let merged_live: Vec<(Digest, Option<UnixSeconds>, Digest)> = merged_entries
+        .iter()
+        .map(|item| (item.key_id, item.time, item.value_digest))
+        .collect();
+    let side_deleted: Vec<(Digest, UnixSeconds)> = side_del.iter().map(|(&k, &t)| (k, t)).collect();
+    let out_deleted: Vec<(Digest, UnixSeconds)> =
+        merged_deleted.iter().map(|d| (d.key_id, d.time)).collect();
+    (side_live, side_deleted) == (merged_live, out_deleted)
 }
 
 fn plan_custom_icons(input: &CustomIconsMergeInput) -> Result<CustomIconsMergeOutput, MergeError> {
@@ -1143,22 +1141,19 @@ fn custom_icons_side_matches(
     merged_deleted: &[DeletedEntry],
     side: Side,
 ) -> bool {
-    let side_live_count = live_by_id
-        .values()
-        .filter(|sides| side_value(sides, side).is_some())
-        .count();
-    let live_matches = side_live_count == merged_items.len()
-        && merged_items.iter().all(|item| {
-            live_by_id
-                .get(&item.id)
-                .and_then(|sides| side_value(sides, side))
-                .is_some_and(|s| s.time == item.time && s.content_digest == item.content_digest)
-        });
-    let deleted_matches = side_del.len() == merged_deleted.len()
-        && merged_deleted
-            .iter()
-            .all(|d| side_del.get(&d.id) == Some(&d.time));
-    live_matches && deleted_matches
+    let side_live: Vec<(EntryId, Option<UnixSeconds>, Digest)> = live_by_id
+        .iter()
+        .filter_map(|(&id, sides)| side_value(sides, side).map(|s| (id, s.time, s.content_digest)))
+        .collect();
+    let merged_live: Vec<(EntryId, Option<UnixSeconds>, Digest)> = merged_items
+        .iter()
+        .map(|item| (item.id, item.time, item.content_digest))
+        .collect();
+    let side_deleted: Vec<(EntryId, UnixSeconds)> =
+        side_del.iter().map(|(&k, &t)| (k, t)).collect();
+    let out_deleted: Vec<(EntryId, UnixSeconds)> =
+        merged_deleted.iter().map(|d| (d.id, d.time)).collect();
+    (side_live, side_deleted) == (merged_live, out_deleted)
 }
 
 fn plan_groups(input: &GroupsMergeInput) -> Result<GroupsMergeOutput, MergeError> {
@@ -1267,26 +1262,28 @@ fn groups_side_matches(
     merged_deleted: &[DeletedEntry],
     side: Side,
 ) -> bool {
-    let side_live_count = live_by_id
-        .values()
-        .filter(|sides| side_value(sides, side).is_some())
-        .count();
-    let live_matches = side_live_count == merged_items.len()
-        && merged_items.iter().all(|item| {
-            live_by_id
-                .get(&item.id)
-                .and_then(|sides| side_value(sides, side))
-                .is_some_and(|s| {
-                    s.time == item.time
-                        && s.location_changed == item.location_changed
-                        && s.properties_digest == item.properties_digest
-                })
-        });
-    let deleted_matches = side_del.len() == merged_deleted.len()
-        && merged_deleted
-            .iter()
-            .all(|d| side_del.get(&d.id) == Some(&d.time));
-    live_matches && deleted_matches
+    let side_live: Vec<(EntryId, UnixSeconds, UnixSeconds, Digest)> = live_by_id
+        .iter()
+        .filter_map(|(&id, sides)| {
+            side_value(sides, side).map(|s| (id, s.time, s.location_changed, s.properties_digest))
+        })
+        .collect();
+    let merged_live: Vec<(EntryId, UnixSeconds, UnixSeconds, Digest)> = merged_items
+        .iter()
+        .map(|item| {
+            (
+                item.id,
+                item.time,
+                item.location_changed,
+                item.properties_digest,
+            )
+        })
+        .collect();
+    let side_deleted: Vec<(EntryId, UnixSeconds)> =
+        side_del.iter().map(|(&k, &t)| (k, t)).collect();
+    let out_deleted: Vec<(EntryId, UnixSeconds)> =
+        merged_deleted.iter().map(|d| (d.id, d.time)).collect();
+    (side_live, side_deleted) == (merged_live, out_deleted)
 }
 
 fn plan_master_key(input: MasterKeyInput) -> MasterKeyOutput {

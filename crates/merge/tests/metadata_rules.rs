@@ -5,8 +5,10 @@ mod tests {
 
     use keepasswm_core_merge::{
         CustomDataEntryInput, CustomDataMergeInput, CustomIconInput, CustomIconsMergeInput,
-        GroupInput, GroupsMergeInput, MasterKeyInput, MasterKeySelection, MetadataMergeInput,
-        MetadataSides, ScalarFieldInput, VaultScalarFieldsInput, plan_metadata_merge,
+        DeletedCustomData, DeletedEntry, Digest, EntryId, GroupInput, GroupsMergeInput,
+        MasterKeyInput, MasterKeySelection, MergeChanges, MetadataMergeInput, MetadataSides,
+        ScalarFieldInput, ScalarFieldSide, SideCustomData, SideCustomIcon, SideGroup, UnixSeconds,
+        VaultScalarFieldsInput, plan_metadata_merge,
     };
     use serde::Deserialize;
     use serde_json::Value;
@@ -243,5 +245,307 @@ mod tests {
 
         assert_eq!(ran_merge, 12);
         assert_eq!(ran_bad, 6);
+    }
+
+    fn empty_metadata_input(t1: UnixSeconds, d1: Digest) -> MetadataMergeInput {
+        let scalar = ScalarFieldInput {
+            local: ScalarFieldSide {
+                time: t1,
+                value_digest: d1,
+            },
+            remote: ScalarFieldSide {
+                time: t1,
+                value_digest: d1,
+            },
+        };
+        MetadataMergeInput {
+            custom_data: CustomDataMergeInput {
+                entries: vec![],
+                deleted_local: vec![],
+                deleted_remote: vec![],
+            },
+            custom_icons: CustomIconsMergeInput {
+                items: vec![],
+                deleted_local: vec![],
+                deleted_remote: vec![],
+            },
+            groups: GroupsMergeInput {
+                items: vec![],
+                deleted_local: vec![],
+                deleted_remote: vec![],
+            },
+            master_key: MasterKeyInput {
+                keys_differ: false,
+                local_changed: t1,
+                remote_changed: t1,
+            },
+            fields: VaultScalarFieldsInput {
+                name: scalar,
+                description: scalar,
+                default_user_name: scalar,
+                settings: scalar,
+            },
+        }
+    }
+
+    #[test]
+    fn custom_data_side_change_flags_detect_every_difference() {
+        let t1 = UnixSeconds::new(1_766_700_000).unwrap();
+        let t2 = UnixSeconds::new(1_766_700_010).unwrap();
+        let d1 = Digest::from_bytes([0x11; 32]);
+        let d2 = Digest::from_bytes([0x22; 32]);
+        let make = || empty_metadata_input(t1, d1);
+        let cd = |time, value_digest| SideCustomData { time, value_digest };
+
+        let mut digest_diff = make();
+        digest_diff.custom_data.entries.push(CustomDataEntryInput {
+            key_id: d1,
+            sides: MetadataSides::Both {
+                local: cd(Some(t1), d1),
+                remote: cd(Some(t1), d2),
+            },
+        });
+        let mut time_diff = make();
+        time_diff.custom_data.entries.push(CustomDataEntryInput {
+            key_id: d1,
+            sides: MetadataSides::Both {
+                local: cd(Some(t2), d1),
+                remote: cd(Some(t1), d1),
+            },
+        });
+        let mut live_len_diff = make();
+        live_len_diff
+            .custom_data
+            .entries
+            .push(CustomDataEntryInput {
+                key_id: d1,
+                sides: MetadataSides::LocalOnly(cd(Some(t1), d1)),
+            });
+        let mut del_len_diff = make();
+        del_len_diff
+            .custom_data
+            .deleted_local
+            .push(DeletedCustomData {
+                key_id: d1,
+                time: t1,
+            });
+        let mut del_time_diff = make();
+        del_time_diff
+            .custom_data
+            .deleted_local
+            .push(DeletedCustomData {
+                key_id: d1,
+                time: t1,
+            });
+        del_time_diff
+            .custom_data
+            .deleted_remote
+            .push(DeletedCustomData {
+                key_id: d1,
+                time: t2,
+            });
+        let mut identical = make();
+        identical.custom_data.entries.push(CustomDataEntryInput {
+            key_id: d1,
+            sides: MetadataSides::Both {
+                local: cd(Some(t1), d1),
+                remote: cd(Some(t1), d1),
+            },
+        });
+        identical.custom_data.deleted_local.push(DeletedCustomData {
+            key_id: d2,
+            time: t1,
+        });
+        identical
+            .custom_data
+            .deleted_remote
+            .push(DeletedCustomData {
+                key_id: d2,
+                time: t1,
+            });
+
+        for (input, expected) in [
+            (digest_diff, MergeChanges::LocalOnly),
+            (time_diff, MergeChanges::RemoteOnly),
+            (live_len_diff, MergeChanges::RemoteOnly),
+            (del_len_diff, MergeChanges::RemoteOnly),
+            (del_time_diff, MergeChanges::LocalOnly),
+            (identical, MergeChanges::Neither),
+        ] {
+            let out = plan_metadata_merge(&input).unwrap();
+            assert_eq!(out.custom_data.changes, expected);
+            assert_eq!(out.changes, expected);
+        }
+    }
+
+    #[test]
+    fn custom_icons_side_change_flags_detect_every_difference() {
+        let t1 = UnixSeconds::new(1_766_700_000).unwrap();
+        let t2 = UnixSeconds::new(1_766_700_010).unwrap();
+        let d1 = Digest::from_bytes([0x11; 32]);
+        let d2 = Digest::from_bytes([0x22; 32]);
+        let id1 = EntryId::from_bytes([0x01; 16]);
+        let id2 = EntryId::from_bytes([0x02; 16]);
+        let make = || empty_metadata_input(t1, d1);
+        let ic = |time, content_digest| SideCustomIcon {
+            time,
+            content_digest,
+        };
+
+        let mut digest_diff = make();
+        digest_diff.custom_icons.items.push(CustomIconInput {
+            id: id1,
+            sides: MetadataSides::Both {
+                local: ic(Some(t1), d1),
+                remote: ic(Some(t1), d2),
+            },
+        });
+        let mut time_diff = make();
+        time_diff.custom_icons.items.push(CustomIconInput {
+            id: id1,
+            sides: MetadataSides::Both {
+                local: ic(Some(t2), d1),
+                remote: ic(Some(t1), d1),
+            },
+        });
+        let mut live_len_diff = make();
+        live_len_diff.custom_icons.items.push(CustomIconInput {
+            id: id1,
+            sides: MetadataSides::LocalOnly(ic(Some(t1), d1)),
+        });
+        let mut del_len_diff = make();
+        del_len_diff
+            .custom_icons
+            .deleted_remote
+            .push(DeletedEntry { id: id2, time: t1 });
+        let mut del_time_diff = make();
+        del_time_diff
+            .custom_icons
+            .deleted_local
+            .push(DeletedEntry { id: id2, time: t2 });
+        del_time_diff
+            .custom_icons
+            .deleted_remote
+            .push(DeletedEntry { id: id2, time: t1 });
+        let mut identical = make();
+        identical.custom_icons.items.push(CustomIconInput {
+            id: id1,
+            sides: MetadataSides::Both {
+                local: ic(Some(t1), d1),
+                remote: ic(Some(t1), d1),
+            },
+        });
+        identical
+            .custom_icons
+            .deleted_local
+            .push(DeletedEntry { id: id2, time: t1 });
+        identical
+            .custom_icons
+            .deleted_remote
+            .push(DeletedEntry { id: id2, time: t1 });
+
+        for (input, expected) in [
+            (digest_diff, MergeChanges::LocalOnly),
+            (time_diff, MergeChanges::RemoteOnly),
+            (live_len_diff, MergeChanges::RemoteOnly),
+            (del_len_diff, MergeChanges::LocalOnly),
+            (del_time_diff, MergeChanges::RemoteOnly),
+            (identical, MergeChanges::Neither),
+        ] {
+            let out = plan_metadata_merge(&input).unwrap();
+            assert_eq!(out.custom_icons.changes, expected);
+            assert_eq!(out.changes, expected);
+        }
+    }
+
+    #[test]
+    fn groups_side_change_flags_detect_every_difference() {
+        let t1 = UnixSeconds::new(1_766_700_000).unwrap();
+        let t2 = UnixSeconds::new(1_766_700_010).unwrap();
+        let d1 = Digest::from_bytes([0x11; 32]);
+        let d2 = Digest::from_bytes([0x22; 32]);
+        let id1 = EntryId::from_bytes([0x01; 16]);
+        let id2 = EntryId::from_bytes([0x02; 16]);
+        let make = || empty_metadata_input(t1, d1);
+        let grp = |time, location_changed, properties_digest, has_children| SideGroup {
+            time,
+            location_changed,
+            properties_digest,
+            has_children,
+        };
+
+        let mut props_diff = make();
+        props_diff.groups.items.push(GroupInput {
+            id: id1,
+            sides: MetadataSides::Both {
+                local: grp(t1, t1, d1, false),
+                remote: grp(t1, t1, d2, false),
+            },
+        });
+        let mut time_diff = make();
+        time_diff.groups.items.push(GroupInput {
+            id: id1,
+            sides: MetadataSides::Both {
+                local: grp(t2, t1, d1, false),
+                remote: grp(t1, t1, d1, false),
+            },
+        });
+        let mut loc_diff = make();
+        loc_diff.groups.items.push(GroupInput {
+            id: id1,
+            sides: MetadataSides::Both {
+                local: grp(t1, t1, d1, false),
+                remote: grp(t1, t2, d1, false),
+            },
+        });
+        let mut live_len_diff = make();
+        live_len_diff.groups.items.push(GroupInput {
+            id: id1,
+            sides: MetadataSides::RemoteOnly(grp(t1, t1, d1, false)),
+        });
+        let mut del_len_diff = make();
+        del_len_diff
+            .groups
+            .deleted_local
+            .push(DeletedEntry { id: id2, time: t1 });
+        let mut del_time_diff = make();
+        del_time_diff
+            .groups
+            .deleted_local
+            .push(DeletedEntry { id: id2, time: t1 });
+        del_time_diff
+            .groups
+            .deleted_remote
+            .push(DeletedEntry { id: id2, time: t2 });
+        let mut identical = make();
+        identical.groups.items.push(GroupInput {
+            id: id1,
+            sides: MetadataSides::Both {
+                local: grp(t1, t1, d1, false),
+                remote: grp(t1, t1, d1, true),
+            },
+        });
+        identical
+            .groups
+            .deleted_local
+            .push(DeletedEntry { id: id2, time: t1 });
+        identical
+            .groups
+            .deleted_remote
+            .push(DeletedEntry { id: id2, time: t1 });
+
+        for (input, expected) in [
+            (props_diff, MergeChanges::LocalOnly),
+            (time_diff, MergeChanges::RemoteOnly),
+            (loc_diff, MergeChanges::LocalOnly),
+            (live_len_diff, MergeChanges::LocalOnly),
+            (del_len_diff, MergeChanges::RemoteOnly),
+            (del_time_diff, MergeChanges::LocalOnly),
+            (identical, MergeChanges::Neither),
+        ] {
+            let out = plan_metadata_merge(&input).unwrap();
+            assert_eq!(out.groups.changes, expected);
+            assert_eq!(out.changes, expected);
+        }
     }
 }
