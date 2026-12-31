@@ -64,6 +64,8 @@ Inside the KDBX database, hosts persist `CustomData` deletion tombstones under t
 - Each property maps a non-volatile deleted key name (string) to an integer UTC Unix whole-second timestamp in `[MIN_TIME, MAX_TIME]` (`>= -62135596800` and `<= 253402300799`).
 - Malformed JSON, non-object roots, non-numeric or fractional values, out-of-range timestamps, and volatile keys are ignored safely (fail safe: zero deletions applied from invalid entries).
 - When the merged tombstone map is empty, the host removes the `KEEPASSWM_DELETED_CUSTOM_DATA` key from the database.
+- Hosts compare parsed tombstone maps canonically (decoded key to integer UTC Unix seconds) rather than raw JSON strings, so raw UTF-8 vs `\uXXXX` escaping differences between Qt and .NET do not trigger spurious churn.
+- KDBX 3.1 vaults upgrade to KDBX 4.1 on save when any non-auto-generated metadata `CustomData` item carries a valid `LastModificationTime` (so per-item modification timestamps are preserved across syncs).
 - On mutation, host helpers (`set` / `remove`) clear any tombstone for a re-added key and remove any live key when recording a deletion, so valid hosts do not emit both a live entry and a tombstone for the same `key_id` on the same side.
 
 #### Core Input Representation
@@ -92,8 +94,17 @@ For each non-volatile key present on at least one side, the host passes:
 ### 3.2 Custom Icons (`custom_icons`)
 
 #### Core Input Representation
-- `items`: array of `{ "id": EntryId, "local": SideCustomIcon | null, "remote": SideCustomIcon | null }` (at least one side non-null), where `SideCustomIcon` is `{ "time": UnixSeconds | null, "content_digest": Digest }`.
+- `items`: array of `{ "id": EntryId, "local": SideCustomIcon | null, "remote": SideCustomIcon | null }` (at least one side non-null), where `SideCustomIcon` is `{ "time": UnixSeconds | null, "content_digest": Digest }` (`content_digest` computed via `kpwm-icon-digest-v1`).
 - `deleted_local` / `deleted_remote`: arrays of `{ "id": EntryId, "time": UnixSeconds }` for deleted custom icon UUIDs.
+
+#### Canonical Icon Digest (`kpwm-icon-digest-v1`)
+Using the primitive encodings in [`rules/merge.md`](merge.md) Section 3, hosts feed these bytes into SHA-256 in exact order:
+0. **Domain separator:** 20 ASCII bytes `"kpwm-icon-digest-v1\0"` (including trailing NUL byte `0x00`).
+1. **Icon UUID:** 16 raw RFC 4122 bytes.
+2. **Icon name:** `norm_str(icon_name)` (`u32_be(len) || norm_utf8(icon_name)`).
+3. **Icon data:** `bytes(raw_icon_data)` (`u32_be(len) || raw_data`).
+
+The higher unsigned 32-byte SHA-256 digest wins on equal UTC-second or both-missing `last_modified`.
 
 #### Merge Algorithm
 1. **Missing without tombstone:** An icon present on one side with no tombstone on the other side is **never** deleted.
@@ -160,7 +171,15 @@ Applies independently to four database metadata fields:
 - `name`
 - `description`
 - `default_user_name`
-- `settings` (canonical color and memory-protection settings)
+- `settings` (canonical color and memory-protection settings; `value_digest` computed via `kpwm-settings-digest-v1`)
+
+#### Canonical Settings Digest (`kpwm-settings-digest-v1`)
+Using the primitive encodings in [`rules/merge.md`](merge.md) Section 3, hosts feed these bytes into SHA-256 in exact order:
+0. **Domain separator:** 24 ASCII bytes `"kpwm-settings-digest-v1\0"` (including trailing NUL byte `0x00`).
+1. **Color:** `bytes(norm_color)` where `norm_color` is lowercase `#rrggbb` or `""`.
+2. **Memory protection flags:** `u8(protect_title)`, `u8(protect_username)`, `u8(protect_password)`, `u8(protect_url)`, `u8(protect_notes)` (`1` or `0` each).
+
+The higher unsigned 32-byte SHA-256 digest wins on equal `settings_changed`.
 
 #### Core Input Representation
 Each field is `{ "local": ScalarFieldSide, "remote": ScalarFieldSide }`, where `ScalarFieldSide` is `{ "time": UnixSeconds, "value_digest": Digest }`.
