@@ -263,6 +263,7 @@ mod tests {
             MergeError::InconsistentDigestSize,
             MergeError::TimestampClampUnderflow,
             MergeError::HistorySlotsExhausted,
+            MergeError::InvalidGroupTree,
         ];
         for err in all_errors {
             assert_ne!(err.to_string(), "");

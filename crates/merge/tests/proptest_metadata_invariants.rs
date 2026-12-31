@@ -4,10 +4,10 @@ mod tests {
 
     use keepasswm_core_merge::{
         CustomDataEntryInput, CustomDataMergeInput, CustomIconInput, CustomIconsMergeInput,
-        DeletedCustomData, DeletedEntry, Digest, EntryId, GroupInput, GroupsMergeInput,
-        MasterKeyInput, MasterKeySelection, MergeChanges, MetadataMergeInput, MetadataMergeOutput,
-        MetadataSides, ScalarFieldInput, ScalarFieldSide, SideCustomData, SideCustomIcon,
-        SideGroup, UnixSeconds, VaultScalarFieldsInput, plan_metadata_merge,
+        DeletedCustomData, DeletedEntry, Digest, EntryId, GroupInput, GroupsMergeInput, MAX_TIME,
+        MIN_TIME, MasterKeyInput, MasterKeySelection, MergeChanges, MetadataMergeInput,
+        MetadataMergeOutput, MetadataSides, ScalarFieldInput, ScalarFieldSide, SideCustomData,
+        SideCustomIcon, SideGroup, UnixSeconds, VaultScalarFieldsInput, plan_metadata_merge,
     };
     use proptest::prelude::*;
 
@@ -28,8 +28,12 @@ mod tests {
     }
 
     fn arb_time() -> impl Strategy<Value = UnixSeconds> {
-        (0_i64..=10_i64)
-            .prop_map(|offset| UnixSeconds::new(BASE_TIME.checked_add(offset).unwrap()).unwrap())
+        prop_oneof![
+            1 => Just(UnixSeconds::new(MIN_TIME).unwrap()),
+            1 => Just(UnixSeconds::new(MAX_TIME).unwrap()),
+            8 => (0_i64..=10_i64)
+                .prop_map(|offset| UnixSeconds::new(BASE_TIME.checked_add(offset).unwrap()).unwrap()),
+        ]
     }
 
     fn arb_opt_time() -> impl Strategy<Value = Option<UnixSeconds>> {
@@ -70,23 +74,6 @@ mod tests {
         ]
     }
 
-    fn arb_group_slot() -> impl Strategy<Value = OptSlot<SideGroup>> {
-        prop_oneof![
-            Just(OptSlot::Absent),
-            (arb_time(), arb_time(), arb_digest(), any::<bool>()).prop_map(
-                |(time, location_changed, properties_digest, has_children)| {
-                    OptSlot::Live(SideGroup {
-                        time,
-                        location_changed,
-                        properties_digest,
-                        has_children,
-                    })
-                }
-            ),
-            arb_time().prop_map(OptSlot::Deleted),
-        ]
-    }
-
     fn arb_scalar_side() -> impl Strategy<Value = ScalarFieldSide> {
         (arb_time(), arb_digest())
             .prop_map(|(time, value_digest)| ScalarFieldSide { time, value_digest })
@@ -95,6 +82,147 @@ mod tests {
     fn arb_scalar_pair() -> impl Strategy<Value = ScalarFieldInput> {
         (arb_scalar_side(), arb_scalar_side())
             .prop_map(|(local, remote)| ScalarFieldInput { local, remote })
+    }
+
+    #[derive(Debug, Clone)]
+    struct SideGroupChoice {
+        present: bool,
+        del_time: Option<UnixSeconds>,
+        time: UnixSeconds,
+        location_changed: UnixSeconds,
+        properties_digest: Digest,
+        has_live_entries: bool,
+        parent_choice: usize,
+    }
+
+    fn arb_side_group_choice() -> impl Strategy<Value = SideGroupChoice> {
+        (
+            any::<bool>(),
+            prop_oneof![Just(None), arb_time().prop_map(Some)],
+            arb_time(),
+            arb_time(),
+            arb_digest(),
+            any::<bool>(),
+            0_usize..16_usize,
+        )
+            .prop_map(
+                |(
+                    present,
+                    del_time,
+                    time,
+                    location_changed,
+                    properties_digest,
+                    has_live_entries,
+                    parent_choice,
+                )| SideGroupChoice {
+                    present,
+                    del_time,
+                    time,
+                    location_changed,
+                    properties_digest,
+                    has_live_entries,
+                    parent_choice,
+                },
+            )
+    }
+
+    fn build_side_forest(
+        num_roots: usize,
+        order_seed: &[usize],
+        choices: &[SideGroupChoice],
+    ) -> (BTreeMap<EntryId, SideGroup>, Vec<DeletedEntry>) {
+        let mut live: BTreeMap<EntryId, SideGroup> = BTreeMap::new();
+        let mut deleted: Vec<DeletedEntry> = Vec::new();
+        let mut live_ids_in_order: Vec<EntryId> = Vec::new();
+
+        // Always keep roots eligible first; non-roots only join if at least one earlier live node exists.
+        for (idx, c) in choices.iter().enumerate().take(num_roots) {
+            let id = make_id(u8::try_from(idx).unwrap());
+            if c.present {
+                live.insert(
+                    id,
+                    SideGroup {
+                        time: c.time,
+                        parent_id: None,
+                        location_changed: c.location_changed,
+                        properties_digest: c.properties_digest,
+                        has_live_entries: c.has_live_entries,
+                    },
+                );
+                live_ids_in_order.push(id);
+            } else if let Some(time) = c.del_time {
+                deleted.push(DeletedEntry { id, time });
+            }
+        }
+
+        let mut non_root_indices: Vec<usize> = (num_roots..choices.len()).collect();
+        non_root_indices.sort_by_key(|&idx| {
+            let pos = idx.saturating_sub(num_roots);
+            (order_seed.get(pos).copied().unwrap_or(0), idx)
+        });
+
+        for idx in non_root_indices {
+            let id = make_id(u8::try_from(idx).unwrap());
+            let c = &choices[idx];
+            if c.present && !live_ids_in_order.is_empty() {
+                let p_idx = c
+                    .parent_choice
+                    .checked_rem(live_ids_in_order.len())
+                    .unwrap();
+                let parent_id = live_ids_in_order[p_idx];
+                live.insert(
+                    id,
+                    SideGroup {
+                        time: c.time,
+                        parent_id: Some(parent_id),
+                        location_changed: c.location_changed,
+                        properties_digest: c.properties_digest,
+                        has_live_entries: c.has_live_entries,
+                    },
+                );
+                live_ids_in_order.push(id);
+            } else if let Some(time) = c.del_time {
+                deleted.push(DeletedEntry { id, time });
+            }
+        }
+
+        (live, deleted)
+    }
+
+    fn arb_groups_input() -> impl Strategy<Value = GroupsMergeInput> {
+        (1_usize..=2_usize, 0_usize..=6_usize).prop_flat_map(|(num_roots, num_non_roots)| {
+            let total = num_roots.checked_add(num_non_roots).unwrap();
+            (
+                Just(num_roots),
+                prop::collection::vec(0_usize..100_usize, num_non_roots),
+                prop::collection::vec(0_usize..100_usize, num_non_roots),
+                prop::collection::vec(arb_side_group_choice(), total),
+                prop::collection::vec(arb_side_group_choice(), total),
+            )
+                .prop_map(|(roots, order_l, order_r, choices_l, choices_r)| {
+                    let (live_l, deleted_local) = build_side_forest(roots, &order_l, &choices_l);
+                    let (live_r, deleted_remote) = build_side_forest(roots, &order_r, &choices_r);
+                    let mut all_live: BTreeSet<EntryId> = BTreeSet::new();
+                    all_live.extend(live_l.keys().copied());
+                    all_live.extend(live_r.keys().copied());
+                    let items = all_live
+                        .into_iter()
+                        .map(|id| GroupInput {
+                            id,
+                            sides: MetadataSides::from_options(
+                                live_l.get(&id).copied(),
+                                live_r.get(&id).copied(),
+                            )
+                            .unwrap(),
+                        })
+                        .collect();
+                    GroupsMergeInput {
+                        items,
+                        deleted_local,
+                        deleted_remote,
+                    }
+                })
+        })
     }
 
     fn build_custom_data(
@@ -165,43 +293,11 @@ mod tests {
         }
     }
 
-    fn build_groups(slots: Vec<(OptSlot<SideGroup>, OptSlot<SideGroup>)>) -> GroupsMergeInput {
-        let mut items = Vec::new();
-        let mut deleted_local = Vec::new();
-        let mut deleted_remote = Vec::new();
-        for (idx, (l, r)) in slots.into_iter().enumerate() {
-            let id = make_id(u8::try_from(idx).unwrap());
-            let mut l_live = None;
-            let mut r_live = None;
-            match l {
-                OptSlot::Absent => {}
-                OptSlot::Live(v) => l_live = Some(v),
-                OptSlot::Deleted(time) => deleted_local.push(DeletedEntry { id, time }),
-            }
-            match r {
-                OptSlot::Absent => {}
-                OptSlot::Live(v) => r_live = Some(v),
-                OptSlot::Deleted(time) => deleted_remote.push(DeletedEntry { id, time }),
-            }
-            if l_live.is_some() || r_live.is_some() {
-                items.push(GroupInput {
-                    id,
-                    sides: MetadataSides::from_options(l_live, r_live).unwrap(),
-                });
-            }
-        }
-        GroupsMergeInput {
-            items,
-            deleted_local,
-            deleted_remote,
-        }
-    }
-
     fn arb_metadata_input() -> impl Strategy<Value = MetadataMergeInput> {
         (
             prop::collection::vec((arb_custom_data_slot(), arb_custom_data_slot()), 0..=6),
             prop::collection::vec((arb_icon_slot(), arb_icon_slot()), 0..=6),
-            prop::collection::vec((arb_group_slot(), arb_group_slot()), 0..=6),
+            arb_groups_input(),
             (any::<bool>(), arb_time(), arb_time()),
             (
                 arb_scalar_pair(),
@@ -215,7 +311,7 @@ mod tests {
                     MetadataMergeInput {
                         custom_data: build_custom_data(cd),
                         custom_icons: build_icons(icons),
-                        groups: build_groups(groups),
+                        groups,
                         master_key: MasterKeyInput {
                             keys_differ,
                             local_changed: lk,
@@ -310,7 +406,59 @@ mod tests {
         }
     }
 
-    fn output_as_identical_input(output: &MetadataMergeOutput) -> MetadataMergeInput {
+    fn groups_as_identical_input(
+        input: &GroupsMergeInput,
+        output: &MetadataMergeOutput,
+    ) -> GroupsMergeInput {
+        let live_entries_by_group: BTreeMap<EntryId, bool> = input
+            .items
+            .iter()
+            .map(|g| {
+                let has = match g.sides {
+                    MetadataSides::LocalOnly(s) | MetadataSides::RemoteOnly(s) => {
+                        s.has_live_entries
+                    }
+                    MetadataSides::Both { local, remote } => {
+                        local.has_live_entries || remote.has_live_entries
+                    }
+                };
+                (g.id, has)
+            })
+            .collect();
+        GroupsMergeInput {
+            items: output
+                .groups
+                .items
+                .iter()
+                .map(|g| {
+                    let s = SideGroup {
+                        time: g.time,
+                        parent_id: g.parent_id,
+                        location_changed: g.location_changed,
+                        properties_digest: g.properties_digest,
+                        has_live_entries: live_entries_by_group
+                            .get(&g.id)
+                            .copied()
+                            .unwrap_or(false),
+                    };
+                    GroupInput {
+                        id: g.id,
+                        sides: MetadataSides::Both {
+                            local: s,
+                            remote: s,
+                        },
+                    }
+                })
+                .collect(),
+            deleted_local: output.groups.deleted.clone(),
+            deleted_remote: output.groups.deleted.clone(),
+        }
+    }
+
+    fn output_as_identical_input(
+        input: &MetadataMergeInput,
+        output: &MetadataMergeOutput,
+    ) -> MetadataMergeInput {
         let mk_time = UnixSeconds::new(BASE_TIME).unwrap();
         let scalar = |time: UnixSeconds, value_digest: Digest| ScalarFieldInput {
             local: ScalarFieldSide { time, value_digest },
@@ -361,30 +509,7 @@ mod tests {
                 deleted_local: output.custom_icons.deleted.clone(),
                 deleted_remote: output.custom_icons.deleted.clone(),
             },
-            groups: GroupsMergeInput {
-                items: output
-                    .groups
-                    .items
-                    .iter()
-                    .map(|g| {
-                        let s = SideGroup {
-                            time: g.time,
-                            location_changed: g.location_changed,
-                            properties_digest: g.properties_digest,
-                            has_children: g.has_children,
-                        };
-                        GroupInput {
-                            id: g.id,
-                            sides: MetadataSides::Both {
-                                local: s,
-                                remote: s,
-                            },
-                        }
-                    })
-                    .collect(),
-                deleted_local: output.groups.deleted.clone(),
-                deleted_remote: output.groups.deleted.clone(),
-            },
+            groups: groups_as_identical_input(&input.groups, output),
             master_key: MasterKeyInput {
                 keys_differ: false,
                 local_changed: mk_time,
@@ -426,7 +551,7 @@ mod tests {
 
     fn strip_groups(
         out: &MetadataMergeOutput,
-    ) -> Vec<(EntryId, UnixSeconds, UnixSeconds, Digest, bool)> {
+    ) -> Vec<(EntryId, UnixSeconds, Option<EntryId>, UnixSeconds, Digest)> {
         out.groups
             .items
             .iter()
@@ -434,9 +559,9 @@ mod tests {
                 (
                     g.id,
                     g.time,
+                    g.parent_id,
                     g.location_changed,
                     g.properties_digest,
-                    g.has_children,
                 )
             })
             .collect()
@@ -494,7 +619,7 @@ mod tests {
         #[test]
         fn merged_output_is_idempotent_and_identical_inputs_settle(input in arb_metadata_input()) {
             let merged = plan_metadata_merge(&input).unwrap();
-            let settled_input = output_as_identical_input(&merged);
+            let settled_input = output_as_identical_input(&input, &merged);
             let settled = plan_metadata_merge(&settled_input).unwrap();
 
             prop_assert_eq!(settled.changes, MergeChanges::Neither);
@@ -509,7 +634,7 @@ mod tests {
         }
 
         #[test]
-        fn tombstone_and_group_preservation_invariants_hold(input in arb_metadata_input()) {
+        fn tombstone_group_forest_root_and_cascade_invariants_hold(input in arb_metadata_input()) {
             let out = plan_metadata_merge(&input).unwrap();
 
             // CustomData: no silent disappearance and no unauthorized resurrection.
@@ -564,32 +689,48 @@ mod tests {
                 }
             }
 
-            // Groups: non-empty groups always survive; untombstoned never vanish; empty older groups stay deleted.
+            // Groups: valid acyclic surviving forest, no dangling parents, roots always survive.
+            let grp_parents: BTreeMap<EntryId, Option<EntryId>> =
+                out.groups.items.iter().map(|g| (g.id, g.parent_id)).collect();
+            let grp_del_out: BTreeSet<EntryId> = out.groups.deleted.iter().map(|d| d.id).collect();
+            for (&id, &parent_opt) in &grp_parents {
+                prop_assert!(!grp_del_out.contains(&id));
+                let mut seen = BTreeSet::new();
+                let mut cur = Some(id);
+                while let Some(node) = cur {
+                    prop_assert!(seen.insert(node), "cycle detected in output group forest");
+                    prop_assert!(grp_parents.contains_key(&node), "dangling parent in output group forest");
+                    cur = grp_parents[&node];
+                }
+                let _ = parent_opt;
+            }
+
             let mut grp_del: BTreeMap<EntryId, UnixSeconds> = BTreeMap::new();
             for d in input.groups.deleted_local.iter().chain(&input.groups.deleted_remote) {
                 grp_del.entry(d.id).and_modify(|t| *t = (*t).max(d.time)).or_insert(d.time);
             }
-            let grp_live_out: BTreeSet<EntryId> = out.groups.items.iter().map(|g| g.id).collect();
-            let grp_del_out: BTreeSet<EntryId> = out.groups.deleted.iter().map(|d| d.id).collect();
+            let surviving_parents: BTreeSet<EntryId> = grp_parents.values().filter_map(|p| *p).collect();
             for item in &input.groups.items {
-                let has_children = match item.sides {
-                    MetadataSides::LocalOnly(s) | MetadataSides::RemoteOnly(s) => s.has_children,
-                    MetadataSides::Both { local, remote } => local.has_children || remote.has_children,
+                let (is_root, has_live, win_time) = match item.sides {
+                    MetadataSides::LocalOnly(s) | MetadataSides::RemoteOnly(s) => {
+                        (s.parent_id.is_none(), s.has_live_entries, s.time)
+                    }
+                    MetadataSides::Both { local, remote } => (
+                        local.parent_id.is_none(),
+                        local.has_live_entries || remote.has_live_entries,
+                        local.time.max(remote.time),
+                    ),
                 };
-                if has_children || !grp_del.contains_key(&item.id) {
-                    prop_assert!(grp_live_out.contains(&item.id));
+                if is_root || has_live || surviving_parents.contains(&item.id) || !grp_del.contains_key(&item.id) {
+                    prop_assert!(grp_parents.contains_key(&item.id));
                     prop_assert!(!grp_del_out.contains(&item.id));
                 } else {
                     let del_time = grp_del[&item.id];
-                    let live_time = match item.sides {
-                        MetadataSides::LocalOnly(s) | MetadataSides::RemoteOnly(s) => s.time,
-                        MetadataSides::Both { local, remote } => local.time.max(remote.time),
-                    };
-                    if live_time >= del_time {
-                        prop_assert!(grp_live_out.contains(&item.id));
+                    if win_time >= del_time {
+                        prop_assert!(grp_parents.contains_key(&item.id));
                         prop_assert!(!grp_del_out.contains(&item.id));
                     } else {
-                        prop_assert!(!grp_live_out.contains(&item.id));
+                        prop_assert!(!grp_parents.contains_key(&item.id));
                         prop_assert!(grp_del_out.contains(&item.id));
                     }
                 }

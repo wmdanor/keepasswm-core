@@ -1168,12 +1168,18 @@ def _check_icon_side(side: Any, ctx: str) -> None:
 def _check_group_side(side: Any, ctx: str) -> None:
     if not isinstance(side, dict):
         raise ValidationError(f"{ctx}: must be an object or null")
-    _require_exact_keys(side, {"time", "location_changed", "properties_digest", "has_children"}, ctx)
+    _require_exact_keys(
+        side,
+        {"time", "parent_id", "location_changed", "properties_digest", "has_live_entries"},
+        ctx,
+    )
     _check_time(side["time"], f"{ctx}.time")
+    if side["parent_id"] is not None:
+        _check_entry_id(side["parent_id"], f"{ctx}.parent_id")
     _check_time(side["location_changed"], f"{ctx}.location_changed")
     _check_digest(side["properties_digest"], f"{ctx}.properties_digest")
-    if not _is_bool(side["has_children"]):
-        raise ValidationError(f"{ctx}.has_children: must be bool")
+    if not _is_bool(side["has_live_entries"]):
+        raise ValidationError(f"{ctx}.has_live_entries: must be bool")
 
 
 def _check_scalar_side(side: Any, ctx: str) -> None:
@@ -1242,15 +1248,19 @@ def _check_icon_out_item(item: Any, ctx: str) -> str:
 def _check_group_out_item(item: Any, ctx: str) -> str:
     if not isinstance(item, dict):
         raise ValidationError(f"{ctx}: must be an object")
-    _require_exact_keys(item, {"id", "source", "time", "location_changed", "properties_digest", "has_children"}, ctx)
+    _require_exact_keys(
+        item,
+        {"id", "source", "time", "parent_id", "location_changed", "properties_digest"},
+        ctx,
+    )
     gid = _check_entry_id(item["id"], f"{ctx}.id")
     if item["source"] not in ("local", "remote"):
         raise ValidationError(f"{ctx}.source: must be 'local' or 'remote'")
     _check_time(item["time"], f"{ctx}.time")
+    if item["parent_id"] is not None:
+        _check_entry_id(item["parent_id"], f"{ctx}.parent_id")
     _check_time(item["location_changed"], f"{ctx}.location_changed")
     _check_digest(item["properties_digest"], f"{ctx}.properties_digest")
-    if not _is_bool(item["has_children"]):
-        raise ValidationError(f"{ctx}.has_children: must be bool")
     return gid
 
 
@@ -1334,13 +1344,208 @@ def validate_metadata_merge_case(path: Path, data: dict[str, Any]) -> None:
             raise ValidationError(f"{fctx}: local_changed/remote_changed must be bool")
 
 
-def validate_metadata_cases() -> tuple[int, int]:
+METADATA_VOLATILE_CUSTOM_DATA_KEYS = VOLATILE_CUSTOM_DATA_KEYS | {"KEEPASSWM_DELETED_CUSTOM_DATA"}
+
+
+def validate_metadata_digests(path: Path, data: dict[str, Any]) -> int:
+    _require_exact_keys(
+        data,
+        {
+            "id",
+            "description",
+            "rules",
+            "kind",
+            "icon_vectors",
+            "settings_vectors",
+            "utf8_scalar_vectors",
+            "group_vectors",
+        },
+        path.name,
+    )
+    total = 0
+
+    def hash_bytes(h: Any, b: bytes) -> None:
+        h.update(struct.pack(">I", len(b)))
+        if b:
+            h.update(b)
+
+    seen_ids: set[str] = set()
+    for i, vec in enumerate(data["icon_vectors"]):
+        ctx = f"{path.name}:icon_vectors[{i}]"
+        if not isinstance(vec, dict):
+            raise ValidationError(f"{ctx}: must be object")
+        _require_exact_keys(vec, {"id", "uuid", "name", "data_b64", "expected_digest"}, ctx)
+        vid = _check_non_empty_str(vec["id"], f"{ctx}.id")
+        if vid in seen_ids:
+            raise ValidationError(f"{ctx}: duplicate vector id {vid!r}")
+        seen_ids.add(vid)
+        uid = _check_entry_id(vec["uuid"], f"{ctx}.uuid")
+        if not isinstance(vec["name"], str) or not isinstance(vec["data_b64"], str):
+            raise ValidationError(f"{ctx}: name/data_b64 must be strings")
+        raw_data = base64.b64decode(vec["data_b64"], validate=True)
+        exp = _check_digest(vec["expected_digest"], f"{ctx}.expected_digest")
+        h = hashlib.sha256()
+        h.update(b"kpwm-icon-digest-v1\x00")
+        h.update(bytes.fromhex(uid))
+        hash_bytes(h, _normalize_newlines_utf8(vec["name"]))
+        hash_bytes(h, raw_data)
+        if h.hexdigest() != exp:
+            raise ValidationError(f"{ctx}: expected_digest {exp} != computed {h.hexdigest()}")
+        total += 1
+
+    for i, vec in enumerate(data["settings_vectors"]):
+        ctx = f"{path.name}:settings_vectors[{i}]"
+        if not isinstance(vec, dict):
+            raise ValidationError(f"{ctx}: must be object")
+        _require_exact_keys(
+            vec,
+            {
+                "id",
+                "color",
+                "protect_title",
+                "protect_username",
+                "protect_password",
+                "protect_url",
+                "protect_notes",
+                "expected_digest",
+            },
+            ctx,
+        )
+        vid = _check_non_empty_str(vec["id"], f"{ctx}.id")
+        if vid in seen_ids:
+            raise ValidationError(f"{ctx}: duplicate vector id {vid!r}")
+        seen_ids.add(vid)
+        if not isinstance(vec["color"], str):
+            raise ValidationError(f"{ctx}.color: must be string")
+        flags = [
+            vec["protect_title"],
+            vec["protect_username"],
+            vec["protect_password"],
+            vec["protect_url"],
+            vec["protect_notes"],
+        ]
+        if not all(_is_bool(flag) for flag in flags):
+            raise ValidationError(f"{ctx}: protect_* flags must be bool")
+        exp = _check_digest(vec["expected_digest"], f"{ctx}.expected_digest")
+        h = hashlib.sha256()
+        h.update(b"kpwm-settings-digest-v1\x00")
+        hash_bytes(h, _normalize_newlines_utf8(_normalize_color_hex(vec["color"])))
+        h.update(bytes(1 if flag else 0 for flag in flags))
+        if h.hexdigest() != exp:
+            raise ValidationError(f"{ctx}: expected_digest {exp} != computed {h.hexdigest()}")
+        total += 1
+
+    for i, vec in enumerate(data["utf8_scalar_vectors"]):
+        ctx = f"{path.name}:utf8_scalar_vectors[{i}]"
+        if not isinstance(vec, dict):
+            raise ValidationError(f"{ctx}: must be object")
+        _require_exact_keys(vec, {"id", "value", "expected_digest"}, ctx)
+        vid = _check_non_empty_str(vec["id"], f"{ctx}.id")
+        if vid in seen_ids:
+            raise ValidationError(f"{ctx}: duplicate vector id {vid!r}")
+        seen_ids.add(vid)
+        if not isinstance(vec["value"], str):
+            raise ValidationError(f"{ctx}.value: must be string")
+        exp = _check_digest(vec["expected_digest"], f"{ctx}.expected_digest")
+        calc = hashlib.sha256(vec["value"].encode("utf-8")).hexdigest()
+        if calc != exp:
+            raise ValidationError(f"{ctx}: expected_digest {exp} != computed {calc}")
+        total += 1
+
+    for i, vec in enumerate(data["group_vectors"]):
+        ctx = f"{path.name}:group_vectors[{i}]"
+        if not isinstance(vec, dict):
+            raise ValidationError(f"{ctx}: must be object")
+        _require_exact_keys(
+            vec,
+            {
+                "id",
+                "uuid",
+                "name",
+                "notes",
+                "icon_id",
+                "custom_icon_uuid",
+                "expires",
+                "expiry_time",
+                "default_auto_type_sequence",
+                "enable_auto_type",
+                "enable_searching",
+                "tags",
+                "custom_data",
+                "expected_digest",
+            },
+            ctx,
+        )
+        vid = _check_non_empty_str(vec["id"], f"{ctx}.id")
+        if vid in seen_ids:
+            raise ValidationError(f"{ctx}: duplicate vector id {vid!r}")
+        seen_ids.add(vid)
+        uid = _check_entry_id(vec["uuid"], f"{ctx}.uuid")
+        ci_hex = _check_entry_id(vec["custom_icon_uuid"], f"{ctx}.custom_icon_uuid")
+        if (
+            not isinstance(vec["name"], str)
+            or not isinstance(vec["notes"], str)
+            or not isinstance(vec["default_auto_type_sequence"], str)
+            or not isinstance(vec["tags"], str)
+        ):
+            raise ValidationError(f"{ctx}: string fields must be strings")
+        if not _is_int(vec["icon_id"]) or vec["icon_id"] < 0 or vec["icon_id"] > 0xFFFFFFFF:
+            raise ValidationError(f"{ctx}.icon_id: must be uint32")
+        if not _is_bool(vec["expires"]):
+            raise ValidationError(f"{ctx}.expires: must be bool")
+        expiry_raw = vec["expiry_time"]
+        if not _is_int(expiry_raw) or expiry_raw < I64_MIN or expiry_raw > I64_MAX:
+            raise ValidationError(f"{ctx}.expiry_time: must be int64")
+        for tri_key in ("enable_auto_type", "enable_searching"):
+            if not _is_int(vec[tri_key]) or vec[tri_key] not in (0, 1, 2):
+                raise ValidationError(f"{ctx}.{tri_key}: must be 0, 1, or 2")
+        cd = vec["custom_data"]
+        if not isinstance(cd, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in cd.items()
+        ):
+            raise ValidationError(f"{ctx}.custom_data: must be object<string, string>")
+        exp = _check_digest(vec["expected_digest"], f"{ctx}.expected_digest")
+
+        ci_bytes = bytes.fromhex(ci_hex)
+        eff_icon = 0 if any(b != 0 for b in ci_bytes) else vec["icon_id"]
+        h = hashlib.sha256()
+        h.update(b"kpwm-group-digest-v1\x00")
+        h.update(bytes.fromhex(uid))
+        hash_bytes(h, _normalize_newlines_utf8(vec["name"]))
+        hash_bytes(h, _normalize_newlines_utf8(vec["notes"]))
+        h.update(struct.pack(">I", eff_icon))
+        h.update(ci_bytes)
+        h.update(struct.pack(">Bq", 1 if vec["expires"] else 0, expiry_raw if vec["expires"] else 0))
+        hash_bytes(h, _normalize_newlines_utf8(vec["default_auto_type_sequence"]))
+        h.update(struct.pack(">II", vec["enable_auto_type"], vec["enable_searching"]))
+        hash_bytes(h, _normalize_newlines_utf8(vec["tags"]))
+        cd_items = sorted(
+            (
+                (k.encode("utf-8"), _normalize_newlines_utf8(v))
+                for k, v in cd.items()
+                if k not in METADATA_VOLATILE_CUSTOM_DATA_KEYS
+            ),
+            key=lambda x: x[0],
+        )
+        h.update(struct.pack(">I", len(cd_items)))
+        for kb, vb in cd_items:
+            hash_bytes(h, kb)
+            hash_bytes(h, vb)
+        if h.hexdigest() != exp:
+            raise ValidationError(f"{ctx}: expected_digest {exp} != computed {h.hexdigest()}")
+        total += 1
+
+    return total
+
+
+def validate_metadata_cases() -> tuple[int, int, int]:
     if not METADATA_CASES_DIR.is_dir():
         raise ValidationError(f"missing directory {METADATA_CASES_DIR}")
     json_files = sorted(METADATA_CASES_DIR.glob("*.json"))
     if not json_files:
         raise ValidationError(f"no JSON files found in {METADATA_CASES_DIR}")
     seen_ids: set[str] = set()
+    digest_count = 0
     merge_count = 0
     bad_count = 0
     for path in json_files:
@@ -1355,7 +1560,9 @@ def validate_metadata_cases() -> tuple[int, int]:
         if not _is_int(data.get("rules")) or data.get("rules") != 1:
             raise ValidationError(f"{path.name}: rules must be integer 1")
         kind = data.get("kind")
-        if kind == "metadata_merge":
+        if kind == "metadata_digests":
+            digest_count += validate_metadata_digests(path, data)
+        elif kind == "metadata_merge":
             validate_metadata_merge_case(path, data)
             merge_count += 1
         elif kind == "bad_input":
@@ -1363,7 +1570,9 @@ def validate_metadata_cases() -> tuple[int, int]:
             bad_count += 1
         else:
             raise ValidationError(f"{path.name}: unknown metadata case kind {kind!r}")
-    return merge_count, bad_count
+    if digest_count == 0:
+        raise ValidationError(f"{METADATA_CASES_DIR}: missing digests.json vectors")
+    return digest_count, merge_count, bad_count
 
 
 def main() -> int:
@@ -1420,7 +1629,7 @@ def main() -> int:
             else:
                 raise ValidationError(f"{path.name}: unknown kind {kind!r}")
 
-        meta_merge_count, meta_bad_count = validate_metadata_cases()
+        meta_digest_count, meta_merge_count, meta_bad_count = validate_metadata_cases()
         sp_file_count, sp_vector_count = validate_sync_protocol_cases()
 
     except ValidationError as exc:
@@ -1432,6 +1641,7 @@ def main() -> int:
         f"{two_dev_count} two_device cases, {three_dev_count} three_device cases, "
         f"{bad_input_count} bad_input cases "
         f"({two_dev_count + three_dev_count + bad_input_count} merge cases total), "
+        f"digests.json ({meta_digest_count} vectors), "
         f"{meta_merge_count} metadata_merge cases, {meta_bad_count} metadata bad_input cases, and "
         f"{sp_file_count} sync-protocol case files ({sp_vector_count} vectors)."
     )

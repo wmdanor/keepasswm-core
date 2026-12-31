@@ -24,9 +24,10 @@
             "id": "11111111111111111111111111111111",
             "local": {
               "time": 1766700000,
+              "parent_id": null,
               "location_changed": 1766700000,
               "properties_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-              "has_children": false
+              "has_live_entries": false
             },
             "remote": null
           }

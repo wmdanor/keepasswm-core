@@ -4,6 +4,7 @@
 //! Zero secrets cross this boundary: callers pass only non-secret SHA-256 digests, UUIDs,
 //! booleans, and UTC whole-second timestamps.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::de::{self, Deserializer};
@@ -434,12 +435,14 @@ impl Serialize for CustomIconsMergeOutput {
 pub struct SideGroup {
     /// Group `LastModificationTime`.
     pub time: UnixSeconds,
-    /// Group `LocationChanged` timestamp (merged independently via `max`).
+    /// Parent group UUID, or `None` for a root group.
+    pub parent_id: Option<EntryId>,
+    /// Group `LocationChanged` timestamp (merged via `max`, with `parent_id` tie-breaking).
     pub location_changed: UnixSeconds,
-    /// SHA-256 digest of canonical group properties (excluding timestamps and children).
+    /// SHA-256 digest of canonical group properties (excluding timestamps, parent, and children).
     pub properties_digest: Digest,
-    /// Whether the group contains any live entry or subgroup after `merge.plan`.
-    pub has_children: bool,
+    /// Whether this group directly contains at least one live entry after `merge.plan`.
+    pub has_live_entries: bool,
 }
 
 impl<'de> Deserialize<'de> for SideGroup {
@@ -451,17 +454,21 @@ impl<'de> Deserialize<'de> for SideGroup {
         #[serde(deny_unknown_fields)]
         struct Raw {
             time: UnixSeconds,
+            #[serde(default, deserialize_with = "deserialize_present_nullable")]
+            parent_id: NullableField<EntryId>,
             location_changed: UnixSeconds,
             properties_digest: Digest,
-            has_children: bool,
+            has_live_entries: bool,
         }
 
         let raw: Raw = deserialize_object_only(deserializer)?;
+        let parent_id = raw.parent_id.into_present("parent_id")?;
         Ok(Self {
             time: raw.time,
+            parent_id,
             location_changed: raw.location_changed,
             properties_digest: raw.properties_digest,
-            has_children: raw.has_children,
+            has_live_entries: raw.has_live_entries,
         })
     }
 }
@@ -563,12 +570,12 @@ pub struct MergedGroup {
     pub source: Side,
     /// Winning `LastModificationTime`.
     pub time: UnixSeconds,
+    /// Winning parent group UUID after cross-side cycle breaking (`None` for root groups).
+    pub parent_id: Option<EntryId>,
     /// Merged `LocationChanged` (`max` across present sides).
     pub location_changed: UnixSeconds,
     /// Winning SHA-256 digest of canonical group properties.
     pub properties_digest: Digest,
-    /// Whether either present side reported live children.
-    pub has_children: bool,
 }
 
 /// Output section for merged groups and surviving group deletion tombstones.
@@ -918,8 +925,9 @@ impl Serialize for MetadataMergeOutput {
 /// # Errors
 /// Returns [`MergeError::DuplicateEntryId`] if a live `key_id` or `id` appears more than once,
 /// [`MergeError::DuplicateDeletedId`] if a tombstone `key_id` or `id` appears more than once on
-/// the same side, or [`MergeError::SameSideLiveAndDeleted`] if the same `key_id` or `id` is both
-/// live and deleted on the same side.
+/// the same side, [`MergeError::SameSideLiveAndDeleted`] if the same `key_id` or `id` is both
+/// live and deleted on the same side, or [`MergeError::InvalidGroupTree`] if a group hierarchy
+/// contains a self-parent, dangling parent, single-side cycle, or cross-side root mismatch.
 pub fn plan_metadata_merge(input: &MetadataMergeInput) -> Result<MetadataMergeOutput, MergeError> {
     let custom_data = plan_custom_data(&input.custom_data)?;
     let custom_icons = plan_custom_icons(&input.custom_icons)?;
@@ -1156,6 +1164,16 @@ fn custom_icons_side_matches(
     (side_live, side_deleted) == (merged_live, out_deleted)
 }
 
+struct GroupCandidate {
+    source: Side,
+    time: UnixSeconds,
+    location_changed: UnixSeconds,
+    properties_digest: Digest,
+    /// True when the group cannot be removed by a tombstone (live on both sides, where
+    /// same-side contradiction checks forbid any tombstone, or directly holding live entries).
+    protected_from_tombstone: bool,
+}
+
 fn plan_groups(input: &GroupsMergeInput) -> Result<GroupsMergeOutput, MergeError> {
     let mut live_by_id: BTreeMap<EntryId, MetadataSides<SideGroup>> = BTreeMap::new();
     for item in &input.items {
@@ -1176,31 +1194,13 @@ fn plan_groups(input: &GroupsMergeInput) -> Result<GroupsMergeOutput, MergeError
     )?;
     let merged_del = union_tombstones(&del_local, &del_remote);
 
-    let mut all_ids: BTreeSet<EntryId> = BTreeSet::new();
-    all_ids.extend(live_by_id.keys().copied());
-    all_ids.extend(merged_del.keys().copied());
-
-    let mut items = Vec::new();
-    let mut deleted = Vec::new();
-
-    for id in all_ids {
-        if let Some(&sides) = live_by_id.get(&id) {
-            let merged = select_group_winner(id, sides);
-            // Groups survive deletion when non-empty (has_children) or edited at/after del_time.
-            let deletion_wins = merged_del
-                .get(&id)
-                .is_some_and(|&del_time| !merged.has_children && merged.time < del_time);
-            if deletion_wins {
-                if let Some(&time) = merged_del.get(&id) {
-                    deleted.push(DeletedEntry { id, time });
-                }
-            } else {
-                items.push(merged);
-            }
-        } else if let Some(&time) = merged_del.get(&id) {
-            deleted.push(DeletedEntry { id, time });
-        }
-    }
+    let (local_parents, remote_parents) = validate_group_forests(&live_by_id)?;
+    let resolved_parent = resolve_group_parents(&live_by_id, &local_parents, &remote_parents)?;
+    let candidates: BTreeMap<EntryId, GroupCandidate> = live_by_id
+        .iter()
+        .map(|(&id, &sides)| (id, select_group_candidate(sides)))
+        .collect();
+    let (items, deleted) = cascade_group_deletions(&resolved_parent, &candidates, &merged_del);
 
     let local_changed =
         !groups_side_matches(&live_by_id, &del_local, &items, &deleted, Side::Local);
@@ -1217,23 +1217,241 @@ fn plan_groups(input: &GroupsMergeInput) -> Result<GroupsMergeOutput, MergeError
     })
 }
 
-fn select_group_winner(id: EntryId, sides: MetadataSides<SideGroup>) -> MergedGroup {
-    match sides {
-        MetadataSides::LocalOnly(local) => MergedGroup {
+type ParentMap = BTreeMap<EntryId, Option<EntryId>>;
+
+fn validate_group_forests(
+    live_by_id: &BTreeMap<EntryId, MetadataSides<SideGroup>>,
+) -> Result<(ParentMap, ParentMap), MergeError> {
+    let mut local_parents = BTreeMap::new();
+    let mut remote_parents = BTreeMap::new();
+    for (&id, sides) in live_by_id {
+        if let Some(local) = sides.local() {
+            local_parents.insert(id, local.parent_id);
+        }
+        if let Some(remote) = sides.remote() {
+            remote_parents.insert(id, remote.parent_id);
+        }
+        if let MetadataSides::Both { local, remote } = sides
+            && local.parent_id.is_none() != remote.parent_id.is_none()
+        {
+            return Err(MergeError::InvalidGroupTree);
+        }
+    }
+    validate_single_side_forest(&local_parents)?;
+    validate_single_side_forest(&remote_parents)?;
+    Ok((local_parents, remote_parents))
+}
+
+fn validate_single_side_forest(
+    side_parents: &BTreeMap<EntryId, Option<EntryId>>,
+) -> Result<(), MergeError> {
+    let mut done: BTreeSet<EntryId> = BTreeSet::new();
+    for &start_id in side_parents.keys() {
+        let mut visiting: BTreeSet<EntryId> = BTreeSet::new();
+        let mut cur = Some(start_id);
+        while let Some(node) = cur {
+            if done.contains(&node) {
+                break;
+            }
+            if !visiting.insert(node) {
+                return Err(MergeError::InvalidGroupTree);
+            }
+            let Some(&parent_opt) = side_parents.get(&node) else {
+                return Err(MergeError::InvalidGroupTree);
+            };
+            cur = parent_opt;
+        }
+        done.extend(visiting);
+    }
+    Ok(())
+}
+
+fn resolve_group_parents(
+    live_by_id: &BTreeMap<EntryId, MetadataSides<SideGroup>>,
+    local_parents: &BTreeMap<EntryId, Option<EntryId>>,
+    remote_parents: &BTreeMap<EntryId, Option<EntryId>>,
+) -> Result<BTreeMap<EntryId, Option<EntryId>>, MergeError> {
+    let mut resolved_parent: BTreeMap<EntryId, Option<EntryId>> = BTreeMap::new();
+    let mut pending_both: Vec<(UnixSeconds, EntryId, EntryId)> = Vec::new();
+
+    for (&id, sides) in live_by_id {
+        match sides {
+            MetadataSides::LocalOnly(local) => {
+                resolved_parent.insert(id, local.parent_id);
+            }
+            MetadataSides::RemoteOnly(remote) => {
+                resolved_parent.insert(id, remote.parent_id);
+            }
+            MetadataSides::Both { local, remote } => {
+                if let (Some(local_parent), Some(remote_parent)) =
+                    (local.parent_id, remote.parent_id)
+                {
+                    let local_loc = (local.location_changed, local_parent);
+                    let remote_loc = (remote.location_changed, remote_parent);
+                    let (win_loc_time, win_parent) = local_loc.max(remote_loc);
+                    pending_both.push((win_loc_time, win_parent, id));
+                } else {
+                    resolved_parent.insert(id, None);
+                }
+            }
+        }
+    }
+
+    pending_both.sort_by(|a, b| b.cmp(a));
+    for (_win_loc_time, win_parent, id) in pending_both {
+        if reaches_group(win_parent, id, &resolved_parent) {
+            let local_safe = find_safe_ancestor(id, local_parents, &resolved_parent)
+                .ok_or(MergeError::InvalidGroupTree)?;
+            let remote_safe = find_safe_ancestor(id, remote_parents, &resolved_parent)
+                .ok_or(MergeError::InvalidGroupTree)?;
+            let chosen = choose_safe_ancestor(local_safe, remote_safe);
+            resolved_parent.insert(id, Some(chosen));
+        } else {
+            resolved_parent.insert(id, Some(win_parent));
+        }
+    }
+
+    Ok(resolved_parent)
+}
+
+fn reaches_group(
+    start: EntryId,
+    target: EntryId,
+    resolved_parent: &BTreeMap<EntryId, Option<EntryId>>,
+) -> bool {
+    let mut cur = Some(start);
+    while let Some(node) = cur {
+        if node == target {
+            return true;
+        }
+        cur = resolved_parent.get(&node).copied().flatten();
+    }
+    false
+}
+
+fn find_safe_ancestor(
+    start: EntryId,
+    side_parents: &BTreeMap<EntryId, Option<EntryId>>,
+    resolved_parent: &BTreeMap<EntryId, Option<EntryId>>,
+) -> Option<(usize, EntryId)> {
+    let mut hops: usize = 0;
+    let mut cur = side_parents.get(&start).copied().flatten();
+    while let Some(ancestor) = cur {
+        hops = hops.saturating_add(1);
+        if !reaches_group(ancestor, start, resolved_parent) {
+            return Some((hops, ancestor));
+        }
+        cur = side_parents.get(&ancestor).copied().flatten();
+    }
+    None
+}
+
+fn choose_safe_ancestor(local: (usize, EntryId), remote: (usize, EntryId)) -> EntryId {
+    match local.0.cmp(&remote.0) {
+        Ordering::Less => local.1,
+        Ordering::Greater => remote.1,
+        Ordering::Equal => local.1.max(remote.1),
+    }
+}
+
+fn cascade_group_deletions(
+    resolved_parent: &BTreeMap<EntryId, Option<EntryId>>,
+    candidates: &BTreeMap<EntryId, GroupCandidate>,
+    merged_del: &BTreeMap<EntryId, UnixSeconds>,
+) -> (Vec<MergedGroup>, Vec<DeletedEntry>) {
+    let mut pending_children: BTreeMap<EntryId, usize> =
+        resolved_parent.keys().map(|&id| (id, 0)).collect();
+    for parent in resolved_parent.values().filter_map(|p| *p) {
+        if let Some(count) = pending_children.get_mut(&parent) {
+            *count = count.saturating_add(1);
+        }
+    }
+
+    let mut ready: BTreeSet<EntryId> = pending_children
+        .iter()
+        .filter_map(|(&id, &count)| (count == 0).then_some(id))
+        .collect();
+    let mut surviving_subgroups: BTreeMap<EntryId, usize> = BTreeMap::new();
+    let mut surviving_ids: BTreeSet<EntryId> = BTreeSet::new();
+    let mut deleted_map: BTreeMap<EntryId, UnixSeconds> = merged_del
+        .iter()
+        .filter(|(id, _)| !candidates.contains_key(*id))
+        .map(|(&id, &time)| (id, time))
+        .collect();
+
+    while let Some(id) = ready.pop_first() {
+        let Some(cand) = candidates.get(&id) else {
+            continue;
+        };
+        let parent_opt = resolved_parent.get(&id).copied().flatten();
+        let has_surviving_children =
+            cand.protected_from_tombstone || surviving_subgroups.get(&id).copied().unwrap_or(0) > 0;
+        let deletion_wins = if parent_opt.is_none() || has_surviving_children {
+            false
+        } else {
+            merged_del
+                .get(&id)
+                .is_some_and(|&del_time| cand.time < del_time)
+        };
+
+        if deletion_wins {
+            if let Some(&time) = merged_del.get(&id) {
+                deleted_map.insert(id, time);
+            }
+        } else {
+            surviving_ids.insert(id);
+            if let Some(parent) = parent_opt {
+                surviving_subgroups
+                    .entry(parent)
+                    .and_modify(|count| *count = count.saturating_add(1))
+                    .or_insert(1);
+            }
+        }
+
+        if let Some(parent) = parent_opt
+            && let Some(count) = pending_children.get_mut(&parent)
+        {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                ready.insert(parent);
+            }
+        }
+    }
+
+    let items = candidates
+        .iter()
+        .filter(|(id, _)| surviving_ids.contains(*id))
+        .map(|(&id, cand)| MergedGroup {
             id,
+            source: cand.source,
+            time: cand.time,
+            parent_id: resolved_parent.get(&id).copied().flatten(),
+            location_changed: cand.location_changed,
+            properties_digest: cand.properties_digest,
+        })
+        .collect();
+    let deleted = deleted_map
+        .into_iter()
+        .map(|(id, time)| DeletedEntry { id, time })
+        .collect();
+    (items, deleted)
+}
+
+fn select_group_candidate(sides: MetadataSides<SideGroup>) -> GroupCandidate {
+    match sides {
+        MetadataSides::LocalOnly(local) => GroupCandidate {
             source: Side::Local,
             time: local.time,
             location_changed: local.location_changed,
             properties_digest: local.properties_digest,
-            has_children: local.has_children,
+            protected_from_tombstone: local.has_live_entries,
         },
-        MetadataSides::RemoteOnly(remote) => MergedGroup {
-            id,
+        MetadataSides::RemoteOnly(remote) => GroupCandidate {
             source: Side::Remote,
             time: remote.time,
             location_changed: remote.location_changed,
             properties_digest: remote.properties_digest,
-            has_children: remote.has_children,
+            protected_from_tombstone: remote.has_live_entries,
         },
         MetadataSides::Both { local, remote } => {
             let (source, time, properties_digest) = if (local.time, local.properties_digest)
@@ -1243,13 +1461,12 @@ fn select_group_winner(id: EntryId, sides: MetadataSides<SideGroup>) -> MergedGr
             } else {
                 (Side::Remote, remote.time, remote.properties_digest)
             };
-            MergedGroup {
-                id,
+            GroupCandidate {
                 source,
                 time,
                 location_changed: local.location_changed.max(remote.location_changed),
                 properties_digest,
-                has_children: local.has_children || remote.has_children,
+                protected_from_tombstone: true,
             }
         }
     }
@@ -1262,23 +1479,33 @@ fn groups_side_matches(
     merged_deleted: &[DeletedEntry],
     side: Side,
 ) -> bool {
-    let side_live: Vec<(EntryId, UnixSeconds, UnixSeconds, Digest)> = live_by_id
+    let side_live: Vec<(EntryId, UnixSeconds, Option<EntryId>, UnixSeconds, Digest)> = live_by_id
         .iter()
         .filter_map(|(&id, sides)| {
-            side_value(sides, side).map(|s| (id, s.time, s.location_changed, s.properties_digest))
+            side_value(sides, side).map(|s| {
+                (
+                    id,
+                    s.time,
+                    s.parent_id,
+                    s.location_changed,
+                    s.properties_digest,
+                )
+            })
         })
         .collect();
-    let merged_live: Vec<(EntryId, UnixSeconds, UnixSeconds, Digest)> = merged_items
-        .iter()
-        .map(|item| {
-            (
-                item.id,
-                item.time,
-                item.location_changed,
-                item.properties_digest,
-            )
-        })
-        .collect();
+    let merged_live: Vec<(EntryId, UnixSeconds, Option<EntryId>, UnixSeconds, Digest)> =
+        merged_items
+            .iter()
+            .map(|item| {
+                (
+                    item.id,
+                    item.time,
+                    item.parent_id,
+                    item.location_changed,
+                    item.properties_digest,
+                )
+            })
+            .collect();
     let side_deleted: Vec<(EntryId, UnixSeconds)> =
         side_del.iter().map(|(&k, &t)| (k, t)).collect();
     let out_deleted: Vec<(EntryId, UnixSeconds)> =

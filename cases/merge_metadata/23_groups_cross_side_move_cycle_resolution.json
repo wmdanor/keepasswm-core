@@ -1,0 +1,279 @@
+{
+  "id": "23_groups_cross_side_move_cycle_resolution",
+  "description": "Cross-side 2-node and 3-node move cycles break deterministically using nearest safe ancestor.",
+  "rules": 1,
+  "kind": "metadata_merge",
+  "input": {
+    "custom_data": {
+      "entries": [],
+      "deleted_local": [],
+      "deleted_remote": []
+    },
+    "custom_icons": {
+      "items": [],
+      "deleted_local": [],
+      "deleted_remote": []
+    },
+    "groups": {
+      "items": [
+        {
+          "id": "11111111111111111111111111111111",
+          "local": {
+            "time": 1766700000,
+            "parent_id": null,
+            "location_changed": 1766700000,
+            "properties_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+            "has_live_entries": false
+          },
+          "remote": {
+            "time": 1766700000,
+            "parent_id": null,
+            "location_changed": 1766700000,
+            "properties_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+            "has_live_entries": false
+          }
+        },
+        {
+          "id": "22222222222222222222222222222222",
+          "local": {
+            "time": 1766700000,
+            "parent_id": "11111111111111111111111111111111",
+            "location_changed": 1766700010,
+            "properties_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+            "has_live_entries": false
+          },
+          "remote": {
+            "time": 1766700000,
+            "parent_id": "33333333333333333333333333333333",
+            "location_changed": 1766700030,
+            "properties_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+            "has_live_entries": false
+          }
+        },
+        {
+          "id": "33333333333333333333333333333333",
+          "local": {
+            "time": 1766700000,
+            "parent_id": "22222222222222222222222222222222",
+            "location_changed": 1766700020,
+            "properties_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+            "has_live_entries": false
+          },
+          "remote": {
+            "time": 1766700000,
+            "parent_id": "11111111111111111111111111111111",
+            "location_changed": 1766700015,
+            "properties_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+            "has_live_entries": false
+          }
+        },
+        {
+          "id": "44444444444444444444444444444444",
+          "local": {
+            "time": 1766700000,
+            "parent_id": "55555555555555555555555555555555",
+            "location_changed": 1766700050,
+            "properties_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+            "has_live_entries": false
+          },
+          "remote": {
+            "time": 1766700000,
+            "parent_id": "11111111111111111111111111111111",
+            "location_changed": 1766700010,
+            "properties_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+            "has_live_entries": false
+          }
+        },
+        {
+          "id": "55555555555555555555555555555555",
+          "local": {
+            "time": 1766700000,
+            "parent_id": "11111111111111111111111111111111",
+            "location_changed": 1766700010,
+            "properties_digest": "5555555555555555555555555555555555555555555555555555555555555555",
+            "has_live_entries": false
+          },
+          "remote": {
+            "time": 1766700000,
+            "parent_id": "66666666666666666666666666666666",
+            "location_changed": 1766700040,
+            "properties_digest": "5555555555555555555555555555555555555555555555555555555555555555",
+            "has_live_entries": false
+          }
+        },
+        {
+          "id": "66666666666666666666666666666666",
+          "local": {
+            "time": 1766700000,
+            "parent_id": "11111111111111111111111111111111",
+            "location_changed": 1766700010,
+            "properties_digest": "6666666666666666666666666666666666666666666666666666666666666666",
+            "has_live_entries": false
+          },
+          "remote": {
+            "time": 1766700000,
+            "parent_id": "44444444444444444444444444444444",
+            "location_changed": 1766700035,
+            "properties_digest": "6666666666666666666666666666666666666666666666666666666666666666",
+            "has_live_entries": false
+          }
+        }
+      ],
+      "deleted_local": [],
+      "deleted_remote": []
+    },
+    "master_key": {
+      "keys_differ": false,
+      "local_changed": 1766700000,
+      "remote_changed": 1766700000
+    },
+    "fields": {
+      "name": {
+        "local": {
+          "time": 1766700000,
+          "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "remote": {
+          "time": 1766700000,
+          "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+        }
+      },
+      "description": {
+        "local": {
+          "time": 1766700000,
+          "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "remote": {
+          "time": 1766700000,
+          "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+        }
+      },
+      "default_user_name": {
+        "local": {
+          "time": 1766700000,
+          "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "remote": {
+          "time": 1766700000,
+          "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+        }
+      },
+      "settings": {
+        "local": {
+          "time": 1766700000,
+          "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "remote": {
+          "time": 1766700000,
+          "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+        }
+      }
+    }
+  },
+  "expected": {
+    "custom_data": {
+      "entries": [],
+      "deleted": [],
+      "local_changed": false,
+      "remote_changed": false
+    },
+    "custom_icons": {
+      "items": [],
+      "deleted": [],
+      "local_changed": false,
+      "remote_changed": false
+    },
+    "groups": {
+      "items": [
+        {
+          "id": "11111111111111111111111111111111",
+          "source": "local",
+          "time": 1766700000,
+          "parent_id": null,
+          "location_changed": 1766700000,
+          "properties_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        {
+          "id": "22222222222222222222222222222222",
+          "source": "local",
+          "time": 1766700000,
+          "parent_id": "33333333333333333333333333333333",
+          "location_changed": 1766700030,
+          "properties_digest": "2222222222222222222222222222222222222222222222222222222222222222"
+        },
+        {
+          "id": "33333333333333333333333333333333",
+          "source": "local",
+          "time": 1766700000,
+          "parent_id": "11111111111111111111111111111111",
+          "location_changed": 1766700020,
+          "properties_digest": "3333333333333333333333333333333333333333333333333333333333333333"
+        },
+        {
+          "id": "44444444444444444444444444444444",
+          "source": "local",
+          "time": 1766700000,
+          "parent_id": "55555555555555555555555555555555",
+          "location_changed": 1766700050,
+          "properties_digest": "4444444444444444444444444444444444444444444444444444444444444444"
+        },
+        {
+          "id": "55555555555555555555555555555555",
+          "source": "local",
+          "time": 1766700000,
+          "parent_id": "66666666666666666666666666666666",
+          "location_changed": 1766700040,
+          "properties_digest": "5555555555555555555555555555555555555555555555555555555555555555"
+        },
+        {
+          "id": "66666666666666666666666666666666",
+          "source": "local",
+          "time": 1766700000,
+          "parent_id": "11111111111111111111111111111111",
+          "location_changed": 1766700035,
+          "properties_digest": "6666666666666666666666666666666666666666666666666666666666666666"
+        }
+      ],
+      "deleted": [],
+      "local_changed": true,
+      "remote_changed": true
+    },
+    "master_key": {
+      "selection": "keep_same",
+      "local_changed": false,
+      "remote_changed": false
+    },
+    "fields": {
+      "name": {
+        "source": "local",
+        "time": 1766700000,
+        "value_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "local_changed": false,
+        "remote_changed": false
+      },
+      "description": {
+        "source": "local",
+        "time": 1766700000,
+        "value_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "local_changed": false,
+        "remote_changed": false
+      },
+      "default_user_name": {
+        "source": "local",
+        "time": 1766700000,
+        "value_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "local_changed": false,
+        "remote_changed": false
+      },
+      "settings": {
+        "source": "local",
+        "time": 1766700000,
+        "value_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "local_changed": false,
+        "remote_changed": false
+      }
+    },
+    "local_changed": true,
+    "remote_changed": true
+  }
+}

@@ -6,9 +6,9 @@ mod tests {
     use keepasswm_core_merge::{
         CustomDataEntryInput, CustomDataMergeInput, CustomIconInput, CustomIconsMergeInput,
         DeletedCustomData, DeletedEntry, Digest, EntryId, GroupInput, GroupsMergeInput,
-        MasterKeyInput, MasterKeySelection, MergeChanges, MetadataMergeInput, MetadataSides,
-        ScalarFieldInput, ScalarFieldSide, SideCustomData, SideCustomIcon, SideGroup, UnixSeconds,
-        VaultScalarFieldsInput, plan_metadata_merge,
+        MasterKeyInput, MasterKeySelection, MergeChanges, MergeError, MetadataMergeInput,
+        MetadataSides, ScalarFieldInput, ScalarFieldSide, SideCustomData, SideCustomIcon,
+        SideGroup, UnixSeconds, VaultScalarFieldsInput, plan_metadata_merge,
     };
     use serde::Deserialize;
     use serde_json::Value;
@@ -57,7 +57,10 @@ mod tests {
         let mut paths: Vec<PathBuf> = fs::read_dir(cases_dir())
             .expect("cases/merge_metadata directory must exist")
             .map(|entry| entry.expect("dir entry").path())
-            .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
+            .filter(|path| {
+                path.extension().and_then(|ext| ext.to_str()) == Some("json")
+                    && path.file_name().and_then(|name| name.to_str()) != Some("digests.json")
+            })
             .collect();
         paths.sort();
         paths
@@ -207,11 +210,15 @@ mod tests {
                 );
             }
             Ok(parsed) => {
-                assert!(
-                    plan_metadata_merge(&parsed).is_err(),
-                    "{}: expected rejection",
-                    case.id
-                );
+                let err = plan_metadata_merge(&parsed)
+                    .expect_err(&format!("{}: expected rejection", case.id));
+                if case.id.starts_with("24_")
+                    || case.id.starts_with("25_")
+                    || case.id.starts_with("26_")
+                    || case.id.starts_with("27_")
+                {
+                    assert_eq!(err, MergeError::InvalidGroupTree, "{}", case.id);
+                }
             }
         }
     }
@@ -243,8 +250,8 @@ mod tests {
             }
         }
 
-        assert_eq!(ran_merge, 12);
-        assert_eq!(ran_bad, 6);
+        assert_eq!(ran_merge, 17);
+        assert_eq!(ran_bad, 10);
     }
 
     fn empty_metadata_input(t1: UnixSeconds, d1: Digest) -> MetadataMergeInput {
@@ -458,73 +465,75 @@ mod tests {
         }
     }
 
+    fn two_root_input(t1: UnixSeconds, d1: Digest, r1: EntryId, r2: EntryId) -> MetadataMergeInput {
+        let root = SideGroup {
+            time: t1,
+            parent_id: None,
+            location_changed: t1,
+            properties_digest: d1,
+            has_live_entries: false,
+        };
+        let mut m = empty_metadata_input(t1, d1);
+        for id in [r1, r2] {
+            m.groups.items.push(GroupInput {
+                id,
+                sides: MetadataSides::Both {
+                    local: root,
+                    remote: root,
+                },
+            });
+        }
+        m
+    }
+
     #[test]
     fn groups_side_change_flags_detect_every_difference() {
         let t1 = UnixSeconds::new(1_766_700_000).unwrap();
         let t2 = UnixSeconds::new(1_766_700_010).unwrap();
         let d1 = Digest::from_bytes([0x11; 32]);
         let d2 = Digest::from_bytes([0x22; 32]);
-        let id1 = EntryId::from_bytes([0x01; 16]);
-        let id2 = EntryId::from_bytes([0x02; 16]);
-        let make = || empty_metadata_input(t1, d1);
-        let grp = |time, location_changed, properties_digest, has_children| SideGroup {
+        let r1 = EntryId::from_bytes([0x01; 16]);
+        let r2 = EntryId::from_bytes([0x02; 16]);
+        let id1 = EntryId::from_bytes([0x03; 16]);
+        let id2 = EntryId::from_bytes([0x04; 16]);
+        let grp = |time, parent_id, loc, props, has_live| SideGroup {
             time,
-            location_changed,
-            properties_digest,
-            has_children,
+            parent_id,
+            location_changed: loc,
+            properties_digest: props,
+            has_live_entries: has_live,
         };
-
-        let mut props_diff = make();
-        props_diff.groups.items.push(GroupInput {
+        let with_both = |local, remote| {
+            let mut m = two_root_input(t1, d1, r1, r2);
+            m.groups.items.push(GroupInput {
+                id: id1,
+                sides: MetadataSides::Both { local, remote },
+            });
+            m
+        };
+        let mut live_len = two_root_input(t1, d1, r1, r2);
+        live_len.groups.items.push(GroupInput {
             id: id1,
-            sides: MetadataSides::Both {
-                local: grp(t1, t1, d1, false),
-                remote: grp(t1, t1, d2, false),
-            },
+            sides: MetadataSides::RemoteOnly(grp(t1, Some(r1), t1, d1, false)),
         });
-        let mut time_diff = make();
-        time_diff.groups.items.push(GroupInput {
-            id: id1,
-            sides: MetadataSides::Both {
-                local: grp(t2, t1, d1, false),
-                remote: grp(t1, t1, d1, false),
-            },
-        });
-        let mut loc_diff = make();
-        loc_diff.groups.items.push(GroupInput {
-            id: id1,
-            sides: MetadataSides::Both {
-                local: grp(t1, t1, d1, false),
-                remote: grp(t1, t2, d1, false),
-            },
-        });
-        let mut live_len_diff = make();
-        live_len_diff.groups.items.push(GroupInput {
-            id: id1,
-            sides: MetadataSides::RemoteOnly(grp(t1, t1, d1, false)),
-        });
-        let mut del_len_diff = make();
-        del_len_diff
+        let mut del_len = two_root_input(t1, d1, r1, r2);
+        del_len
             .groups
             .deleted_local
             .push(DeletedEntry { id: id2, time: t1 });
-        let mut del_time_diff = make();
-        del_time_diff
+        let mut del_time = two_root_input(t1, d1, r1, r2);
+        del_time
             .groups
             .deleted_local
             .push(DeletedEntry { id: id2, time: t1 });
-        del_time_diff
+        del_time
             .groups
             .deleted_remote
             .push(DeletedEntry { id: id2, time: t2 });
-        let mut identical = make();
-        identical.groups.items.push(GroupInput {
-            id: id1,
-            sides: MetadataSides::Both {
-                local: grp(t1, t1, d1, false),
-                remote: grp(t1, t1, d1, true),
-            },
-        });
+        let mut identical = with_both(
+            grp(t1, Some(r1), t1, d1, false),
+            grp(t1, Some(r1), t1, d1, true),
+        );
         identical
             .groups
             .deleted_local
@@ -535,17 +544,142 @@ mod tests {
             .push(DeletedEntry { id: id2, time: t1 });
 
         for (input, expected) in [
-            (props_diff, MergeChanges::LocalOnly),
-            (time_diff, MergeChanges::RemoteOnly),
-            (loc_diff, MergeChanges::LocalOnly),
-            (live_len_diff, MergeChanges::LocalOnly),
-            (del_len_diff, MergeChanges::RemoteOnly),
-            (del_time_diff, MergeChanges::LocalOnly),
+            (
+                with_both(
+                    grp(t1, Some(r1), t1, d1, false),
+                    grp(t1, Some(r1), t1, d2, false),
+                ),
+                MergeChanges::LocalOnly,
+            ),
+            (
+                with_both(
+                    grp(t2, Some(r1), t1, d1, false),
+                    grp(t1, Some(r1), t1, d1, false),
+                ),
+                MergeChanges::RemoteOnly,
+            ),
+            (
+                with_both(
+                    grp(t1, Some(r1), t1, d1, false),
+                    grp(t1, Some(r1), t2, d1, false),
+                ),
+                MergeChanges::LocalOnly,
+            ),
+            (
+                with_both(
+                    grp(t1, Some(r1), t1, d1, false),
+                    grp(t1, Some(r2), t1, d1, false),
+                ),
+                MergeChanges::LocalOnly,
+            ),
+            (live_len, MergeChanges::LocalOnly),
+            (del_len, MergeChanges::RemoteOnly),
+            (del_time, MergeChanges::LocalOnly),
             (identical, MergeChanges::Neither),
         ] {
             let out = plan_metadata_merge(&input).unwrap();
             assert_eq!(out.groups.changes, expected);
             assert_eq!(out.changes, expected);
         }
+    }
+
+    #[test]
+    fn group_cycle_break_handles_equal_and_asymmetric_safe_ancestor_hops() {
+        let t0 = UnixSeconds::new(1_766_700_000).unwrap();
+        let t1 = UnixSeconds::new(1_766_700_010).unwrap();
+        let t2 = UnixSeconds::new(1_766_700_020).unwrap();
+        let t3 = UnixSeconds::new(1_766_700_030).unwrap();
+        let d1 = Digest::from_bytes([0x11; 32]);
+        let r1 = EntryId::from_bytes([0x01; 16]);
+        let r2 = EntryId::from_bytes([0x02; 16]);
+        let a = EntryId::from_bytes([0x03; 16]);
+        let b = EntryId::from_bytes([0x04; 16]);
+        let c = EntryId::from_bytes([0x05; 16]);
+        let grp = |parent_id, location_changed| SideGroup {
+            time: t0,
+            parent_id,
+            location_changed,
+            properties_digest: d1,
+            has_live_entries: false,
+        };
+        let both = |id, l, r| GroupInput {
+            id,
+            sides: MetadataSides::Both {
+                local: l,
+                remote: r,
+            },
+        };
+
+        // d_L == d_R == 2: tie breaks by greater safe ancestor EntryId (r2 > r1).
+        let mut eq_hops = two_root_input(t0, d1, r1, r2);
+        eq_hops.groups.items.extend([
+            both(a, grp(Some(r1), t0), grp(Some(b), t3)),
+            both(c, grp(Some(b), t3), grp(Some(r2), t0)),
+            both(b, grp(Some(a), t1), grp(Some(c), t2)),
+        ]);
+        let out = plan_metadata_merge(&eq_hops).unwrap();
+        assert_eq!(
+            out.groups
+                .items
+                .iter()
+                .find(|g| g.id == b)
+                .unwrap()
+                .parent_id,
+            Some(r2)
+        );
+
+        // d_L (2) > d_R (1): remote safe ancestor (r1 at hop 1) beats r2 at hop 2.
+        let mut remote_closer = two_root_input(t0, d1, r1, r2);
+        remote_closer.groups.items.extend([
+            both(a, grp(Some(r2), t0), grp(Some(b), t3)),
+            both(b, grp(Some(a), t2), grp(Some(r1), t1)),
+        ]);
+        let out = plan_metadata_merge(&remote_closer).unwrap();
+        let b_out = out.groups.items.iter().find(|g| g.id == b).unwrap();
+        assert_eq!(b_out.parent_id, Some(r1));
+        assert_eq!(b_out.location_changed, t2);
+        assert_eq!(out.groups.changes, MergeChanges::Both);
+    }
+
+    #[test]
+    fn remote_dangling_and_cycle_group_trees_are_rejected() {
+        let t0 = UnixSeconds::new(1_766_700_000).unwrap();
+        let d1 = Digest::from_bytes([0x11; 32]);
+        let r1 = EntryId::from_bytes([0x01; 16]);
+        let a = EntryId::from_bytes([0x03; 16]);
+        let b = EntryId::from_bytes([0x04; 16]);
+        let grp = |parent_id| SideGroup {
+            time: t0,
+            parent_id,
+            location_changed: t0,
+            properties_digest: d1,
+            has_live_entries: false,
+        };
+
+        let mut dangling = empty_metadata_input(t0, d1);
+        dangling.groups.items = vec![GroupInput {
+            id: a,
+            sides: MetadataSides::RemoteOnly(grp(Some(r1))),
+        }];
+        assert_eq!(
+            plan_metadata_merge(&dangling),
+            Err(MergeError::InvalidGroupTree)
+        );
+
+        let mut cycle = empty_metadata_input(t0, d1);
+        cycle.groups.items = vec![
+            GroupInput {
+                id: a,
+                sides: MetadataSides::RemoteOnly(grp(Some(b))),
+            },
+            GroupInput {
+                id: b,
+                sides: MetadataSides::RemoteOnly(grp(Some(a))),
+            },
+        ];
+        assert_eq!(
+            plan_metadata_merge(&cycle),
+            Err(MergeError::InvalidGroupTree)
+        );
     }
 }

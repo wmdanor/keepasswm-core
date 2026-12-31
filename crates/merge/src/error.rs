@@ -28,6 +28,8 @@ pub enum MergeError {
     TimestampClampUnderflow,
     /// Placing a fitting history candidate ran out of free whole-second slots at `MIN_TIME`.
     HistorySlotsExhausted,
+    /// A group hierarchy contained a self-parent, dangling parent, cycle, or root mismatch.
+    InvalidGroupTree,
 }
 
 impl fmt::Display for MergeError {
@@ -44,6 +46,7 @@ impl fmt::Display for MergeError {
             Self::InconsistentDigestSize => "conflicting sizes for identical digest",
             Self::TimestampClampUnderflow => "history timestamp clamp underflowed MIN_TIME",
             Self::HistorySlotsExhausted => "no free history timestamp slot at or above MIN_TIME",
+            Self::InvalidGroupTree => "invalid group tree structure",
         };
         f.write_str(message)
     }

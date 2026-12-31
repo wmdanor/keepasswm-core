@@ -155,6 +155,11 @@ mod tests {
             format!(
                 r#"{{"op":"merge.plan_metadata","rules":1,"input":{{"custom_data":{{"entries":[{{"key_id":"{d1}","local":{{"value_digest":"{d1}"}},"remote":null}}],"deleted_local":[],"deleted_remote":[]}},"custom_icons":{{"items":[],"deleted_local":[],"deleted_remote":[]}},"groups":{{"items":[],"deleted_local":[],"deleted_remote":[]}},"master_key":{{"keys_differ":false,"local_changed":{t0},"remote_changed":{t0}}},"fields":{{"name":{same_scalar},"description":{same_scalar},"default_user_name":{same_scalar},"settings":{same_scalar}}}}}}}"#
             ),
+            // Omitted nullable parent_id field in groups item
+            format!(
+                r#"{{"op":"merge.plan_metadata","rules":1,"input":{{"custom_data":{{"entries":[],"deleted_local":[],"deleted_remote":[]}},"custom_icons":{{"items":[],"deleted_local":[],"deleted_remote":[]}},"groups":{{"items":[{{"id":"{}","local":{{"time":{t0},"location_changed":{t0},"properties_digest":"{d1}","has_live_entries":false}},"remote":null}}],"deleted_local":[],"deleted_remote":[]}},"master_key":{{"keys_differ":false,"local_changed":{t0},"remote_changed":{t0}}},"fields":{{"name":{same_scalar},"description":{same_scalar},"default_user_name":{same_scalar},"settings":{same_scalar}}}}}}}"#,
+                "1".repeat(32)
+            ),
             // Duplicate JSON key in master_key
             format!(
                 r#"{{"op":"merge.plan_metadata","rules":1,"input":{{"custom_data":{{"entries":[],"deleted_local":[],"deleted_remote":[]}},"custom_icons":{{"items":[],"deleted_local":[],"deleted_remote":[]}},"groups":{{"items":[],"deleted_local":[],"deleted_remote":[]}},"master_key":{{"keys_differ":false,"keys_differ":true,"local_changed":{t0},"remote_changed":{t0}}},"fields":{{"name":{same_scalar},"description":{same_scalar},"default_user_name":{same_scalar},"settings":{same_scalar}}}}}}}"#
@@ -183,7 +188,10 @@ mod tests {
         let mut paths: Vec<PathBuf> = fs::read_dir(&cases_dir)
             .expect("cases/merge_metadata directory")
             .map(|entry| entry.expect("dir entry").path())
-            .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
+            .filter(|path| {
+                path.extension().and_then(|ext| ext.to_str()) == Some("json")
+                    && path.file_name().and_then(|name| name.to_str()) != Some("digests.json")
+            })
             .collect();
         paths.sort();
 
@@ -206,7 +214,7 @@ mod tests {
             }
         }
 
-        assert_eq!(ran_merge, 12);
-        assert_eq!(ran_bad, 6);
+        assert_eq!(ran_merge, 17);
+        assert_eq!(ran_bad, 10);
     }
 }
