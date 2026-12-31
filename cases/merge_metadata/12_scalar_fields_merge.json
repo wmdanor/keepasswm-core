@@ -1,0 +1,127 @@
+{
+  "id": "12_scalar_fields_merge",
+  "description": "Scalar vault metadata fields select strictly greater time, break equal-time ties by unsigned value_digest, and settle when identical.",
+  "rules": 1,
+  "kind": "metadata_merge",
+  "input": {
+    "custom_data": {
+      "entries": [],
+      "deleted_local": [],
+      "deleted_remote": []
+    },
+    "custom_icons": {
+      "items": [],
+      "deleted_local": [],
+      "deleted_remote": []
+    },
+    "groups": {
+      "items": [],
+      "deleted_local": [],
+      "deleted_remote": []
+    },
+    "master_key": {
+      "keys_differ": false,
+      "local_changed": 1766700000,
+      "remote_changed": 1766700000
+    },
+    "fields": {
+      "name": {
+        "local": {
+          "time": 1766700005,
+          "value_digest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        },
+        "remote": {
+          "time": 1766700010,
+          "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+        }
+      },
+      "description": {
+        "local": {
+          "time": 1766700012,
+          "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "remote": {
+          "time": 1766700011,
+          "value_digest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        }
+      },
+      "default_user_name": {
+        "local": {
+          "time": 1766700010,
+          "value_digest": "3333333333333333333333333333333333333333333333333333333333333333"
+        },
+        "remote": {
+          "time": 1766700010,
+          "value_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "settings": {
+        "local": {
+          "time": 1766700007,
+          "value_digest": "4444444444444444444444444444444444444444444444444444444444444444"
+        },
+        "remote": {
+          "time": 1766700007,
+          "value_digest": "4444444444444444444444444444444444444444444444444444444444444444"
+        }
+      }
+    }
+  },
+  "expected": {
+    "custom_data": {
+      "entries": [],
+      "deleted": [],
+      "local_changed": false,
+      "remote_changed": false
+    },
+    "custom_icons": {
+      "items": [],
+      "deleted": [],
+      "local_changed": false,
+      "remote_changed": false
+    },
+    "groups": {
+      "items": [],
+      "deleted": [],
+      "local_changed": false,
+      "remote_changed": false
+    },
+    "master_key": {
+      "selection": "keep_same",
+      "local_changed": false,
+      "remote_changed": false
+    },
+    "fields": {
+      "name": {
+        "source": "remote",
+        "time": 1766700010,
+        "value_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "local_changed": true,
+        "remote_changed": false
+      },
+      "description": {
+        "source": "local",
+        "time": 1766700012,
+        "value_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "local_changed": false,
+        "remote_changed": true
+      },
+      "default_user_name": {
+        "source": "remote",
+        "time": 1766700010,
+        "value_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "local_changed": true,
+        "remote_changed": false
+      },
+      "settings": {
+        "source": "local",
+        "time": 1766700007,
+        "value_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+        "local_changed": false,
+        "remote_changed": false
+      }
+    },
+    "local_changed": true,
+    "remote_changed": true
+  }
+}

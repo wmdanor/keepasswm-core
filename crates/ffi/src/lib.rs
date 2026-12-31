@@ -222,10 +222,11 @@ mod tests {
         assert_eq!(parsed["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(parsed["abi"], 1);
         let ops = parsed["operations"].as_array().unwrap();
-        assert_eq!(ops.len(), 7);
+        assert_eq!(ops.len(), 8);
         let expected_ops = [
             "core.ping",
             "merge.plan",
+            "merge.plan_metadata",
             "sync.encode_client_request",
             "sync.decode_server_payload",
             "sync.decode_server_frame",

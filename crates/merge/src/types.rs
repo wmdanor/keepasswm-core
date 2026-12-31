@@ -730,7 +730,7 @@ impl Serialize for MergeOutput {
 
 /// Three-state representation distinguishing an omitted JSON key from explicit `null` or a value.
 #[derive(Default)]
-enum NullableField<T> {
+pub(crate) enum NullableField<T> {
     #[default]
     Missing,
     Null,
@@ -738,7 +738,10 @@ enum NullableField<T> {
 }
 
 impl<T> NullableField<T> {
-    fn into_present<E: de::Error>(self, field_name: &'static str) -> Result<Option<T>, E> {
+    pub(crate) fn into_present<E: de::Error>(
+        self,
+        field_name: &'static str,
+    ) -> Result<Option<T>, E> {
         match self {
             Self::Missing => Err(E::missing_field(field_name)),
             Self::Null => Ok(None),
@@ -749,7 +752,9 @@ impl<T> NullableField<T> {
 
 /// Deserialize an explicitly present nullable field (`null` -> `Null`, value -> `Value(v)`).
 /// Paired with `#[serde(default)]`, an omitted JSON key stays `Missing` and is rejected.
-fn deserialize_present_nullable<'de, D, T>(deserializer: D) -> Result<NullableField<T>, D::Error>
+pub(crate) fn deserialize_present_nullable<'de, D, T>(
+    deserializer: D,
+) -> Result<NullableField<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de>,
@@ -762,7 +767,7 @@ where
 
 /// Deserialize `T` strictly from a JSON object (`{...}`), rejecting serde's default positional
 /// array (`[...]`) struct representation.
-fn deserialize_object_only<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+pub(crate) fn deserialize_object_only<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de>,

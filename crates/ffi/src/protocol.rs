@@ -1,7 +1,7 @@
 use std::fmt;
 use std::marker::PhantomData;
 
-use keepasswm_core_merge::MergeInput;
+use keepasswm_core_merge::{MergeInput, MetadataMergeInput};
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
@@ -26,6 +26,12 @@ pub const MERGE_PLAN_OP: &str = "merge.plan";
 
 /// Rules version for `merge.plan`.
 pub const MERGE_PLAN_RULES_VERSION: u32 = 1;
+
+/// Operation identifier for the v1 vault metadata merge planner.
+pub const MERGE_PLAN_METADATA_OP: &str = "merge.plan_metadata";
+
+/// Rules version for `merge.plan_metadata`.
+pub const MERGE_PLAN_METADATA_RULES_VERSION: u32 = 1;
 
 /// Status codes returned across the C FFI boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,6 +134,10 @@ static SUPPORTED_OPERATIONS: &[OperationInfo] = &[
         rules: &[MERGE_PLAN_RULES_VERSION],
     },
     OperationInfo {
+        op: MERGE_PLAN_METADATA_OP,
+        rules: &[MERGE_PLAN_METADATA_RULES_VERSION],
+    },
+    OperationInfo {
         op: crate::sync::SYNC_ENCODE_CLIENT_REQUEST_OP,
         rules: &[crate::sync::SYNC_PROTOCOL_RULES_VERSION],
     },
@@ -203,6 +213,9 @@ pub fn dispatch_json(input_bytes: &[u8]) -> Result<Vec<u8>, Status> {
     match (envelope.op.as_str(), envelope.rules) {
         (CORE_PING_OP, CORE_PING_RULES_VERSION) => handle_core_ping(envelope.input.get()),
         (MERGE_PLAN_OP, MERGE_PLAN_RULES_VERSION) => handle_merge_plan(envelope.input.get()),
+        (MERGE_PLAN_METADATA_OP, MERGE_PLAN_METADATA_RULES_VERSION) => {
+            handle_merge_plan_metadata(envelope.input.get())
+        }
         (crate::sync::SYNC_ENCODE_CLIENT_REQUEST_OP, crate::sync::SYNC_PROTOCOL_RULES_VERSION) => {
             crate::sync::handle_encode_client_request(envelope.input.get())
         }
@@ -250,6 +263,17 @@ fn handle_merge_plan(raw_input: &str) -> Result<Vec<u8>, Status> {
     let output = keepasswm_core_merge::plan_merge(&input).map_err(|_| Status::BadInput)?;
 
     serialize_response(MERGE_PLAN_OP, MERGE_PLAN_RULES_VERSION, output)
+}
+
+fn handle_merge_plan_metadata(raw_input: &str) -> Result<Vec<u8>, Status> {
+    let input: MetadataMergeInput = deserialize_json_object(raw_input)?;
+    let output = keepasswm_core_merge::plan_metadata_merge(&input).map_err(|_| Status::BadInput)?;
+
+    serialize_response(
+        MERGE_PLAN_METADATA_OP,
+        MERGE_PLAN_METADATA_RULES_VERSION,
+        output,
+    )
 }
 
 #[cfg(test)]
