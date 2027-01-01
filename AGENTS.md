@@ -8,19 +8,33 @@ This is **KeePassWM Core** ([`wmdanor/keepasswm-core`](https://github.com/wmdano
 
 ```text
 keepasswm-core/
-  rules/merge.md          Versioned merge rules specification (v1)
-  cases/merge/            Shared JSON merge cases and cross-platform fingerprint vectors
-  crates/ffi/             The ONLY crate with unsafe code, and the ONLY crate apps link
-    include/keepasswm_core.h   Manual C99/C++ header for the 3 fixed C ABI functions
+  rules/                  Versioned specifications (merge, sync-protocol, crypto-policy, release-signing, ...)
+  cases/                  Shared JSON test cases and cross-platform vectors
+  crates/
+    merge/                Layer 1 pure deterministic module (merge rules)
+    sync_protocol/        Layer 1 pure deterministic module (kpwm-sync-v1 wire protocol)
+    ffi/                  The ONLY crate with unsafe code; the C ABI boundary linked by C/C++/C# apps
+      include/keepasswm_core.h   Manual C99/C++ header for the 3 fixed C ABI functions
   docs/                   Shared workflow documentation
   scripts/dev/            CI, case validation, and audit gate tooling
 ```
 
+`keepasswm-core` follows a **Two-Layer Core (Option A)** architecture:
+
+- **Layer 1 — Pure, Deterministic, I/O-Free Modules** (`crates/merge`, `crates/sync_protocol`, and future pure modules such as `release_verify` and `ssh_policy`):
+  - MUST remain 100% pure and deterministic: `#![forbid(unsafe_code)]`, zero filesystem I/O, zero network I/O, zero system clock, zero random numbers, zero logging, and zero global mutable state. If a module needs time, the caller passes it in. The same input always yields the same output.
+  - Layer 1 modules **never depend on each other** and **MUST NEVER depend on any Layer 2 crate**. Apps call one operation after another.
+  - Verified with property tests (`proptest`), mutation testing (`cargo mutants`), and `Miri` (via `crates/ffi` and pure crate tests).
+- **Layer 2 — Optional Isolated Transport / I/O Modules** (authorized specifically for shared network protocols such as Phase 2a SSH sync transport):
+  - MUST live in dedicated transport crate(s) strictly separated from Layer 1 so networking, async runtimes, RNG, and session state can never leak into pure modules.
+  - Layer 2 crates may depend on Layer 1 policy/protocol crates; Layer 1 crates MUST NEVER depend on Layer 2 crates.
+- **Downstream Linking:**
+  - C/C++/C# applications (`keepasswm-desktop`, `keepasswm-android`) link exclusively through `crates/ffi/` (`keepasswm_core.h`).
+  - Rust applications in the KeePassWM ecosystem (such as `keepasswm-server`) may link Layer 1 pure crates directly as Rust dependencies.
+
 When new modules are added (only after maintainer approval):
-- Each module adds one folder each under `rules/<module>.md`, `cases/<module>/`, and `crates/<module>/`, plus one dispatch line in `crates/ffi/`.
+- Each Layer 1 module adds `rules/<module>.md`, `cases/<module>/`, and `crates/<module>/`, plus one dispatch line in `crates/ffi/` when exposed over the C ABI.
 - **Do NOT create empty folders or scaffolding for future modules.**
-- **Module crates contain pure, deterministic rules only:** `#![forbid(unsafe_code)]`, no filesystem I/O, no network, no system clock, no random numbers, no logging, and no global mutable state. If a module needs time, the caller passes it in. The same input always yields the same output.
-- **Modules never depend on each other.** Apps call one operation after another.
 - **Stay inside one module per pull request.** Do not prepare code for later modules.
 - **Transparency rule:** If something in a plan or tool configuration does not work as expected, document it clearly in the pull request description instead of silently changing it.
 
@@ -50,19 +64,19 @@ If a problem is already solved by the Rust standard library or a proven crate al
 
 Choose in this order:
 1. The Rust standard library (`std`, `core`).
-2. Crates already in `Cargo.toml`: `serde` and `serde_json` (the only runtime dependencies).
-3. A new dependency only when 1 and 2 cannot do the job and hand-writing would be risky. It must be widely used, actively maintained, GPL-3.0-compatible (allowed by `deny.toml`), and explicitly justified in the PR description. Never add a dependency for something a few clear lines can do.
+2. Crates already in `Cargo.toml` (`serde`, `serde_json`, `base64`, `prost`) and policy-approved cryptographic or protocol crates governed by [`rules/crypto-policy.md`](rules/crypto-policy.md).
+3. A new dependency only when 1 and 2 cannot do the job and hand-writing would be risky. It must be widely used, actively maintained, GPL-3.0-compatible (allowed by `deny.toml`), compliant with [`rules/crypto-policy.md`](rules/crypto-policy.md) if cryptographic, and explicitly justified in the PR description. Never add a dependency for something a few clear lines can do.
 4. Hand-written code only when none of the above fits. Explain why in the PR description and cover edge cases and malformed inputs with tests.
 
 **Never hand-write these:**
 
 | Need | Use |
 | :--- | :--- |
-| JSON parsing and serialization | `serde` and `serde_json` (with `#[serde(deny_unknown_fields)]` and `RawValue`) |
+| JSON parsing and serialization | `serde` and `serde_json` (with `#[serde(deny_unknown_fields)]` and `RawValue`; for TUF / OLPC Canonical JSON, use `serde_json::Serializer::with_formatter`) |
 | UTF-8 validation | `std::str::from_utf8` |
 | Checked/saturating integer conversions and math | `TryFrom`, `checked_*`, `saturating_*` (never `as` casts) |
 | Sorted maps and sets | `std::collections::BTreeMap` / `BTreeSet` |
-| Cryptography, hashing, randomness, URLs | Do not hand-write; consult the architecture plan before adding any crypto or secret handling |
+| Cryptography, hashing, randomness, URLs | Do not hand-write; use policy-approved crates and standards governed by [`rules/crypto-policy.md`](rules/crypto-policy.md) and [`rules/release-signing.md`](rules/release-signing.md) |
 
 - Do not take structured formats apart with `split`, `find`, slicing, or regex when a parser exists. Reject what the parser rejects instead of falling back to string handling.
 - When reviewing or auditing, treat a hand-written replacement of any of the above as a finding.
