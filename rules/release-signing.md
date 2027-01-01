@@ -38,27 +38,29 @@ KeePassWM separates **long-term trust** (offline, human-controlled) from **day-t
 
 ### 2.1 Mandatory Dual-Family Multi-Signature Invariant
 
-Every KeePassWM TUF role (`root`, `targets`, `snapshot`, `timestamp`, and any delegated targets role) MUST satisfy **mandatory dual-family post-quantum multi-signature**:
+Every KeePassWM TUF role (`root`, `targets`, `snapshot`, `timestamp`, and any future delegated targets role) MUST satisfy **mandatory dual-family post-quantum multi-signature**:
 
 1. **Two independent mathematical families required:** Every signed metadata file MUST carry valid signatures from **BOTH**:
    - **Family A (Lattice — FIPS 204):** `ML-DSA-87` (`keytype: "ml-dsa-87"`, `scheme: "ml-dsa-87"`), **AND**
    - **Family B (Stateless Hash-Based — FIPS 205):** `SLH-DSA-SHAKE-256s` (`keytype: "slh-dsa-shake-256s"`, `scheme: "slh-dsa-shake-256s"`).
 2. **TUF threshold + distinct-family enforcement (NEVER "1 of 2", NEVER same-family):**
-   - Each role's TUF key list contains one key per required family (`keyids: [keyid_mldsa87, keyid_slhdsa256s]`) with `threshold: 2` (or, where multi-role delegations are used under `targets`, distinct per-family delegated roles that MUST both verify).
-   - Duplicate signatures referencing the same `keyid` MUST be counted at most once (TUF v1.0.37 §5).
+   - Each role's TUF key list contains one key per required family (`keyids: [keyid_mldsa87, keyid_slhdsa256s]`) with `threshold: 2`.
+   - Policy v1 keeps top-level `targets` simple and does **not** use multi-role (TAP 3) delegations; v1 verifiers MUST reject unexpected `delegations` blocks in `targets.json`. If delegations are enabled in a future specification version, every delegated targets role MUST itself satisfy the mandatory dual-family invariant (`threshold >= 2` covering `>= 1` valid `Lattice` key and `>= 1` valid `HashBased` key) and verifiers MUST enforce TUF v1.0.37 §5.5.5 (no delegated targets entry previously listed in cached `snapshot.meta` may disappear in a newer `snapshot.json`).
+   - Any metadata file whose `signatures` array contains duplicate `keyid` entries MUST be **hard-rejected** (stricter than generic TUF v1.0.37 deduplication, eliminating parser differentials and signature-list malleability).
    - In addition to standard TUF `threshold` verification (`valid_unique_keys >= role.threshold` with `role.threshold >= 2`), the KeePassWM verifier MUST enforce a **hard dual-family policy invariant**: the verified signing keys for the role MUST cover **at least two distinct policy-allowed PQ families** (`>= 1` valid `Lattice` signature AND `>= 1` valid `HashBased` signature).
    - Consequently:
      - **1 of 2** valid signatures (`ML-DSA-87` alone OR `SLH-DSA-SHAKE-256s` alone) -> **REJECT**.
      - **2 of 2** valid signatures from the **same** family (e.g., two different `ML-DSA-87` keys) -> **REJECT**.
-     - **1 `ML-DSA-87` + 1 `SLH-DSA-SHAKE-256s`** (both valid and authorized by the role) -> **ACCEPT**.
+     - **Duplicate `keyid`** entries anywhere in `signatures` -> **REJECT**.
+     - **1 `ML-DSA-87` + 1 `SLH-DSA-SHAKE-256s`** (both valid, unique `keyid`s, and authorized by the role) -> **ACCEPT**.
 
 ### 2.2 Role Definitions & Key Custody
 
 | TUF Role | Storage & Trust Boundary | Key Families & Threshold | Typical Expiry | Responsibilities |
 | :--- | :--- | :--- | :--- | :--- |
 | **Offline Root (`root.json`)** | Generated offline; private keys stored **exclusively** in the maintainer's encrypted KeePassWM vault plus an encrypted offline backup. **NEVER** stored in GitHub Actions, CI secrets, or build runners. | `1 x ML-DSA-87` + `1 x SLH-DSA-SHAKE-256s` (`threshold: 2`, dual-family required) | **1–2 years** (proactively rotated >= 90 days before expiry) | Root of trust. Signs `root(N).json` and delegates public keys and thresholds for `targets`, `snapshot`, and `timestamp`. Performs operational key revocation/rotation without shipping an app update. |
-| **Operational Targets (`targets.json` / delegated channel targets)** | Stored strictly in branch-restricted GitHub Environments: **`release`** environment for `stable` (protected `modern-ui` / `main` & release tags only), **`preview`** environment for `preview` (trusted signing workflow only; never executes untrusted PR code). | `1 x ML-DSA-87` + `1 x SLH-DSA-SHAKE-256s` (`threshold: 2`, dual-family required) | **90–180 days** | Signs exact release artifact paths, byte lengths, `SHA-256` hashes, and custom platform/channel/monotonic-version metadata. Rotatable cleanly by Offline Root. |
-| **Snapshot (`snapshot.json`)** | Same channel-restricted GitHub Environment as its channel (`release` for `stable`, `preview` for `preview`). | `1 x ML-DSA-87` + `1 x SLH-DSA-SHAKE-256s` (`threshold: 2`, dual-family required) | **14 days** *(refreshed on every release and via scheduled refresh job)* | Lists exact `version` (and `hashes.sha256` + `length`) of `targets.json` (and any delegated target metadata), preventing mix-and-match attacks. |
+| **Operational Targets (`targets.json`)** | Stored strictly in branch-restricted GitHub Environments: **`release`** environment for `stable` (protected `modern-ui` / `main` & release tags only), **`preview`** environment for `preview` (trusted signing workflow only; never executes untrusted PR code). | `1 x ML-DSA-87` + `1 x SLH-DSA-SHAKE-256s` (`threshold: 2`, dual-family required) | **90–180 days** | Top-level targets role in v1 (no TAP 3 delegations). Signs exact release artifact paths, byte lengths, `SHA-256` hashes, and custom platform/channel/monotonic-version metadata. Rotatable cleanly by Offline Root. |
+| **Snapshot (`snapshot.json`)** | Same channel-restricted GitHub Environment as its channel (`release` for `stable`, `preview` for `preview`). | `1 x ML-DSA-87` + `1 x SLH-DSA-SHAKE-256s` (`threshold: 2`, dual-family required) | **14 days** *(refreshed on every release and via scheduled refresh job)* | Lists exact `version` (and `hashes.sha256` + `length`) of `targets.json` (and any future delegated targets metadata), preventing mix-and-match attacks. |
 | **Timestamp (`timestamp.json`)** | Same channel-restricted GitHub Environment as its channel (`release` for `stable`, `preview` for `preview`). | `1 x ML-DSA-87` + `1 x SLH-DSA-SHAKE-256s` (`threshold: 2`, dual-family required) | **7 days** *(max ceiling 14 days; refreshed on every release and via scheduled refresh job)* | Short-lived freshness indicator pointing to the current `snapshot.json` version, length, and `SHA-256` digest, preventing freeze and rollback attacks. |
 
 ### 2.3 Channel Isolation (`stable` vs `preview`)
@@ -85,7 +87,7 @@ Every TUF key object declares explicit `keytype` and `scheme` fields so verifier
 | `"ml-dsa-87"` | `"ml-dsa-87"` | NIST FIPS 204 (pure ML-DSA-87, empty context `""` per TAP 21) | `Lattice` | Lowercase ASCII hex of raw 2,592-byte FIPS 204 public key | **Required (Family A)** |
 | `"slh-dsa-shake-256s"` | `"slh-dsa-shake-256s"` | NIST FIPS 205 (pure SLH-DSA-SHAKE-256s, empty context `""`) | `HashBased` | Lowercase ASCII hex of raw 64-byte FIPS 205 public key | **Required (Family B)** |
 
-- **Key ID (`keyid`):** Lowercase 64-character hex `SHA-256` digest of the TUF canonical JSON representation of the key object `{"keytype":..., "keyval":{"public":...}, "scheme":...}` (TUF v1.0.37 §4.2).
+- **Key ID (`keyid`):** Lowercase 64-character hex `SHA-256` digest of the TUF canonical JSON representation of the key object `{"keytype":..., "keyval":{"public":...}, "scheme":...}` (TUF v1.0.37 §4.2). Verifiers MUST recompute `sha256(canonical_json(key_obj))` for every key in Root (and any future delegated metadata) and hard-reject any key whose map key does not match its computed digest.
 - **Signature encoding (`sig`):** Lowercase ASCII hex of the raw FIPS 204 (4,627 bytes) or FIPS 205 (29,792 bytes) signature bytes computed over the TUF canonical JSON bytes of the `"signed"` object.
 - **Fail-closed agility:** Unknown `keytype` or `scheme` values MUST be ignored when counting valid signatures (never causing a crash, never counting toward threshold or family coverage) so future schemes can be introduced in `root.json` during staggered rollouts without breaking older verifiers once threshold/family rules are met—while unapproved/deprecated schemes in the disallow list are hard-rejected.
 - **Zero wire-format redesign on algorithm evolution:** Adding a future PQ family (for example, FIPS 206 `FN-DSA` or a future NIST standard) or retiring an older scheme requires only:
@@ -116,9 +118,10 @@ Each entry under `targets` MUST include exact `length`, `hashes.sha256` (64 lowe
 }
 ```
 
-Platform-specific monotonic build enforcement:
+Platform-specific monotonic build and updater-compatibility enforcement:
 - **Android:** `custom.android_package_id` MUST match the installed package ID (`io.github.wmdanor.keepasswm` or `io.github.wmdanor.keepasswm_nonet`), and `custom.android_version_code` MUST be strictly greater than (`>`) the installed `PackageInfo.LongVersionCode` (preventing cross-variant substitution and rollback).
 - **Desktop / Sync Server / Extension:** `custom.repo`, `custom.platform`, and `custom.artifact_kind` MUST match the host target, and `custom.monotonic_build` (backed by SemVer comparison on `custom.version`) MUST be strictly greater than (`>`) the currently installed build for updates (or `>=` strictly when performing an explicit offline re-verification of an installed release).
+- **Minimum updater version (`custom.min_updater_version`):** Optional SemVer string (or `null` when unconstrained). If present and non-null, the verifier MUST parse it strictly as SemVer (hard-rejecting malformed values) and compare the currently running app/updater version against `custom.min_updater_version`. If `installed_version < custom.min_updater_version`, the verifier MUST refuse automatic installation and return an explicit **`ManualUpdateRequired`** status (with the required minimum version so the UI can direct the user to a manual update) rather than silently ignoring the field.
 
 ---
 
@@ -141,46 +144,59 @@ All TUF metadata (`root`, `timestamp`, `snapshot`, `targets`) MUST follow TUF v1
 
 Every client updater MUST execute the following steps in **exact order** and abort immediately on any error **before** unpacking, moving, registering, or executing any downloaded artifact:
 
-1. **Load trusted Root anchor:** Load the locally cached verified `root(K).json` (or the app-embedded pinned genesis `1.root.json` on first run, verified against its compiled-in SHA-256 digest).
+1. **Load trusted Root anchor & validate genesis-digest cache binding:**
+   - Every client binary compiles in its channel's pinned genesis `1.root.json` and its exact `SHA-256` digest (`embedded_genesis_sha256`), and MAY additionally embed a newer verified root snapshot on the same genesis chain (`embedded_root`).
+   - The client MUST store the active `genesis_sha256` alongside its cached TUF metadata (`root`, `timestamp`, `snapshot`, `targets`) in the local TUF state directory.
+   - Before verification, compare the cached `genesis_sha256` against the binary's compiled-in `embedded_genesis_sha256` using constant-time digest comparison:
+     - **If the cached `genesis_sha256` differs from or is missing compared to `embedded_genesis_sha256`** (for example, after an emergency full-root replacement under Section 6.3 Subcase C2): **atomically wipe** all cached `root`, `timestamp`, `snapshot`, and `targets` metadata and bootstrap cleanly from the new compiled-in genesis `1.root.json` (atomically persisting it together with `embedded_genesis_sha256`).
+     - **If on the same genesis chain (`cached_genesis_sha256 == embedded_genesis_sha256`):** select the higher verified root version `K = max(cached_root.version, embedded_root.version)`. When the binary embeds a newer verified root version than the local cache, adopt `embedded_root`, clear cached `timestamp` and `snapshot` metadata if either role's `keyids` or `threshold` changed between `cached_root` and `embedded_root` (TUF v1.0.37 §5.3.11), and atomically persist the advanced root state alongside `embedded_genesis_sha256`.
+   - Verify `keyid == sha256(canonical_json(key_obj))` for every key entry in `root(K).signed.keys` (hard-rejecting any mismatch).
 2. **Update Root chain sequentially (`K+1 .. N`):**
    - Fetch `<i>.root.json` sequentially for `i = K+1, K+2, ...` until the repository returns 404 (capped at `MAX_ROOT_ROTATIONS = 32` per update cycle to prevent infinite loops).
    - For each `root(i)`:
      - Verify `root(i).signed._type == "root"` and `root(i).signed.version == i`.
+     - Verify `keyid == sha256(canonical_json(key_obj))` for every key entry in `root(i).signed.keys`.
+     - Hard-reject any duplicate `keyid` in `root(i).signatures` (Section 2.1).
      - Verify **both** TUF threshold AND mandatory dual-family PQ invariant (`ML-DSA-87` + `SLH-DSA-SHAKE-256s`) under **`root(i-1)`'s `root` role**.
      - Verify **both** TUF threshold AND mandatory dual-family PQ invariant (`ML-DSA-87` + `SLH-DSA-SHAKE-256s`) under **`root(i)`'s `root` role**.
      - Verify `consistent_snapshot == true`.
-     - Note: Intermediate historical roots `root(i)` (`i < N`) are allowed to be expired (TUF v1.0.37 §5.3.10) so long-offline clients can walk the chain; **only the final `root(N)`** MUST satisfy `root(N).signed.expires > now_utc`.
-   - If any key for `timestamp` or `snapshot` changed during the root update, clear cached `timestamp` and `snapshot` state (TUF v1.0.37 §5.3.11).
-3. **Verify Timestamp (`timestamp.json`):**
-   - Verify `_type == "timestamp"`.
+     - Atomically persist verified `root(i)` (alongside the bound `embedded_genesis_sha256`) to the client's local TUF state directory immediately upon verification (TUF v1.0.37 §5.3.9). *(Intermediate historical roots `root(i)` with `i < N` are allowed to be expired so long-offline clients can walk the chain; final expiry is enforced on `root(N)` below.)*
+   - **Verify final Root expiry (executes outside the rotation loop, even when `N == K` with zero rotations):** Verify `root(N).signed.expires > now_utc` (TUF v1.0.37 §5.3.10) and abort immediately if expired.
+   - **Invalidate rotated operational caches:** If either the `keyids` **or** the `threshold` for the `timestamp` or `snapshot` role changed during Root rotation (between `root(K)` and `root(N)`), atomically clear cached `timestamp` and `snapshot` metadata (TUF v1.0.37 §5.3.11).
+3. **Verify & persist Timestamp (`timestamp.json`):**
+   - Verify `_type == "timestamp"` and hard-reject any duplicate `keyid` in `signatures`.
    - Verify TUF threshold + mandatory dual-family PQ invariant under `root(N)`'s `timestamp` role.
    - Verify `timestamp.version >= cached_timestamp.version` (reject rollback).
    - Verify `timestamp.meta["snapshot.json"]` is present and includes explicit `version`, `length`, and `hashes.sha256` (mandatory in KeePassWM's strict TUF profile, stricter than generic TUF where `length`/`hashes` are optional), and verify `timestamp.meta["snapshot.json"].version >= cached_snapshot.version` (reject snapshot rollback).
    - Verify `timestamp.expires > now_utc` (reject freeze).
-4. **Verify Snapshot (`<S>.snapshot.json`):**
+   - Atomically persist verified `timestamp.json` to the client's local TUF state directory immediately upon verification (TUF v1.0.37 §5.4.5).
+4. **Verify & persist Snapshot (`<S>.snapshot.json`):**
    - Fetch snapshot version `S = timestamp.meta["snapshot.json"].version`.
    - Verify downloaded byte length and `SHA-256` match `timestamp.meta["snapshot.json"]` (constant-time digest comparison).
-   - Verify `_type == "snapshot"` and `snapshot.version == S`.
+   - Verify `_type == "snapshot"`, `snapshot.version == S`, and hard-reject any duplicate `keyid` in `signatures`.
    - Verify TUF threshold + mandatory dual-family PQ invariant under `root(N)`'s `snapshot` role.
-   - Verify `snapshot.meta["targets.json"]` (and any delegated targets meta entry) includes explicit `version`, `length`, and `hashes.sha256`, and that every targets metadata version listed in `snapshot.meta` is `>=` the corresponding cached version.
+   - Verify `snapshot.meta["targets.json"]` includes explicit `version`, `length`, and `hashes.sha256`, and that its `version` is `>=` the cached `targets.json` version. *(Policy v1 uses top-level `targets.json` only; if delegated targets roles are enabled in a future spec version, verifiers MUST additionally enforce TUF v1.0.37 §5.5.5 so no delegated targets entry present in cached `snapshot.meta` disappears and every entry's version is monotonic `>=` cached.)*
    - Verify `snapshot.expires > now_utc`.
-5. **Verify Targets (`<T>.targets.json` and any delegated role):**
+   - Atomically persist verified `snapshot.json` to the client's local TUF state directory immediately upon verification (TUF v1.0.37 §5.5.7).
+5. **Verify & persist Targets (`<T>.targets.json`):**
    - Fetch targets version `T = snapshot.meta["targets.json"].version`.
    - Verify byte length and `SHA-256` match `snapshot.meta["targets.json"]` (constant-time comparison).
-   - Verify `_type == "targets"` and `targets.version == T`.
-   - Verify TUF threshold + mandatory dual-family PQ invariant under `root(N)`'s `targets` role (and repeat for any delegated targets role matching the target path).
+   - Verify `_type == "targets"`, `targets.version == T`, and hard-reject any duplicate `keyid` in `signatures`.
+   - In Policy v1, reject unexpected `delegations` blocks in `targets.json`. *(If delegations are enabled in a future spec version, verify `keyid == sha256(canonical_json(key_obj))` for every delegated key and enforce mandatory dual-family `threshold >= 2` on every delegated role.)*
+   - Verify TUF threshold + mandatory dual-family PQ invariant under `root(N)`'s `targets` role.
    - Verify `targets.expires > now_utc`.
-6. **Verify target platform, channel, and anti-downgrade rules:**
+   - Atomically persist verified `targets.json` to the client's local TUF state directory immediately upon verification (TUF v1.0.37 §5.6.7).
+   - **Mandatory persistence ordering invariant:** All verified TUF metadata (`root`, `timestamp`, `snapshot`, `targets`) MUST be atomically persisted to local disk by the completion of Step 5—**strictly before** downloading, verifying, installing, replacing, or launching any binary artifact in Step 7. Android self-updates terminate the running process upon package installation, Desktop and Sync Server self-updates swap and relaunch binaries, and interrupted or failed artifact downloads MUST NEVER discard verified operational-key revocations (`root(N+1)`) or anti-rollback metadata version floors.
+6. **Verify target platform, channel, updater compatibility, and anti-downgrade rules:**
    - Locate the exact target path in `targets.targets`.
    - Verify `custom.channel`, `custom.repo`, `custom.platform`, and `custom.artifact_kind` match the running client.
+   - If `custom.min_updater_version` is present and non-null, parse it strictly as SemVer (rejecting malformed values) and verify `installed_version >= custom.min_updater_version`; if `installed_version < custom.min_updater_version`, refuse automatic installation and return an explicit **`ManualUpdateRequired`** status (never silently ignore).
    - Verify monotonic version floor (`custom.monotonic_build` / `custom.android_version_code` strictly `>` installed build for updates).
 7. **Stream and verify binary artifact before installation:**
    - Stream the artifact to a private temporary file, enforcing a hard streaming byte cap equal to `target.length` (abort immediately if bytes received exceed `target.length`).
    - After EOF, verify `bytes_received == target.length` AND constant-time `SHA-256(file) == target.hashes.sha256`.
    - Perform any platform-required outer verification (e.g., Android `PackageManager` archive package ID + signing-certificate lineage check).
    - **Only now** proceed to install, replace, or launch the verified artifact.
-8. **Atomically persist verified TUF metadata state:**
-   - Write the newly verified `root(N)`, `timestamp`, `snapshot`, and `targets` metadata atomically to the client's local TUF state directory so future runs enforce monotonic version floors.
 
 ---
 
@@ -237,7 +253,7 @@ If **both** Offline Root key families are compromised simultaneously, automated 
 
 1. **Halt & advise:** Immediately pause all release distribution channels and publish an out-of-band security advisory signed with any unaffected secondary verification identity (e.g., hardware-backed Git/OpenPGP identity and GitHub Security Advisory).
 2. **Generate clean genesis trust anchor:** On clean, verified offline hardware, generate a brand-new genesis `1.root.json` with fresh `ML-DSA-87` and `SLH-DSA-SHAKE-256s` Offline Root keys and fresh operational keys for `stable` and `preview`.
-3. **Ship emergency re-pinned releases:** Publish an emergency update for Desktop, Android, Sync Server, and Extension embedding the new genesis `1.root.json` digest and invalidating the compromised chain.
+3. **Ship emergency re-pinned releases:** Publish an emergency update for Desktop, Android, Sync Server, and Extension embedding the new genesis `1.root.json` and its compiled-in `SHA-256` digest (`embedded_genesis_sha256`). Per [Section 4.2 Step 1](#42-exact-verification-order-strictly-before-touching-any-binary), when a client running the emergency release detects that its locally cached `genesis_sha256` differs from (or is missing compared to) `embedded_genesis_sha256`, it atomically wipes all cached `root`, `timestamp`, `snapshot`, and `targets` metadata from the compromised chain and bootstraps cleanly from the new compiled-in genesis `1.root.json`.
 4. **Verify out-of-band:** Provide users with RFC 9980 OpenPGP v6 detached signatures, transparency-log inclusion proofs, and platform store / manual hash verification instructions to bootstrap onto the new genesis Root.
 
 ---
@@ -286,11 +302,11 @@ Before any client enables TUF verification in production, `keepasswm-core`'s `ca
 2. Valid `SLH-DSA-SHAKE-256s` signature alone (missing `ML-DSA-87`) -> **REJECT**.
 3. Two valid `ML-DSA-87` signatures from two distinct keys (same family) -> **REJECT**.
 4. Two valid `SLH-DSA-SHAKE-256s` signatures from two distinct keys (same family) -> **REJECT**.
-5. Duplicate signature entry repeating the same `keyid` -> **REJECT**.
-6. Expired `timestamp.json`, expired `snapshot.json`, expired `targets.json`, or expired final `root(N).json` -> **REJECT**.
+5. Duplicate `keyid` entries anywhere in the `signatures` array (even when all required distinct signatures are also present) -> **REJECT** (hard-rejected per Section 2.1).
+6. Expired `timestamp.json`, expired `snapshot.json`, expired `targets.json`, or expired final `root(N).json` (including when `N == K` with zero rotations) -> **REJECT**.
 7. Metadata version rollback (`version < cached_version`) on `root`, `timestamp`, `snapshot`, or `targets` -> **REJECT**.
-8. Target `monotonic_build` / `android_version_code` downgrade (`<=` installed version on update) -> **REJECT**.
+8. Target `monotonic_build` / `android_version_code` downgrade (`<=` installed version on update) -> **REJECT**; `custom.min_updater_version` greater than `installed_version` -> refuse auto-install with `ManualUpdateRequired` (and malformed `min_updater_version` -> **REJECT**).
 9. Cross-channel replay (`preview` metadata or `preview` target fed to a `stable` verifier) -> **REJECT**.
 10. Artifact size mismatch or `SHA-256` digest mismatch -> **REJECT**.
-11. Root chain gap (`1.root.json` -> `3.root.json` skipping `2.root.json`), invalid `root(N-1)` signature on `root(N)`, or invalid `root(N)` self-signature -> **REJECT**.
-12. Malformed JSON, duplicate JSON keys, floating-point numbers, oversized metadata, or non-canonical signed payload mutation -> **REJECT**.
+11. Root chain gap (`1.root.json` -> `3.root.json` skipping `2.root.json`), invalid `root(N-1)` signature on `root(N)`, invalid `root(N)` self-signature, or `keyid != sha256(canonical_json(key_obj))` -> **REJECT**.
+12. Malformed JSON, duplicate JSON keys, floating-point numbers, oversized metadata, unexpected v1 `delegations` block, or non-canonical signed payload mutation -> **REJECT**.
