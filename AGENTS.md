@@ -26,7 +26,7 @@ keepasswm-core/
   - Layer 1 modules **never depend on each other** and **MUST NEVER depend on any Layer 2 crate**. Apps call one operation after another.
   - Verified with property tests (`proptest`), mutation testing (`cargo mutants`), and `Miri` (via `crates/ffi` and pure crate tests).
 - **Layer 2 — Optional Isolated Transport / I/O Modules** (authorized specifically for shared network protocols such as Phase 2a SSH sync transport):
-  - MUST live in dedicated transport crate(s) strictly separated from Layer 1 so networking, async runtimes, RNG, and session state can never leak into pure modules.
+  - MUST also enforce `#![forbid(unsafe_code)]` (`crates/ffi/` remains the sole crate permitted to use `unsafe`) and live in dedicated transport crate(s) strictly separated from Layer 1 so networking, async runtimes, RNG, and session state can never leak into pure modules.
   - Layer 2 crates may depend on Layer 1 policy/protocol crates; Layer 1 crates MUST NEVER depend on Layer 2 crates.
 - **Downstream Linking:**
   - C/C++/C# applications (`keepasswm-desktop`, `keepasswm-android`) link exclusively through `crates/ffi/` (`keepasswm_core.h`).
