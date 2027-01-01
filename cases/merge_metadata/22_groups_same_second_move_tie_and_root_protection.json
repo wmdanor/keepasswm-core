@@ -1,0 +1,228 @@
+{
+  "id": "22_groups_same_second_move_tie_and_root_protection",
+  "description": "Same-second group moves to different parents break ties by greater parent_id and flag changed side; root groups always survive newer tombstones.",
+  "rules": 1,
+  "kind": "metadata_merge",
+  "input": {
+    "custom_data": {
+      "entries": [],
+      "deleted_local": [],
+      "deleted_remote": []
+    },
+    "custom_icons": {
+      "items": [],
+      "deleted_local": [],
+      "deleted_remote": []
+    },
+    "groups": {
+      "items": [
+        {
+          "id": "11111111111111111111111111111111",
+          "local": {
+            "time": 1766700000,
+            "parent_id": null,
+            "location_changed": 1766700000,
+            "properties_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+            "has_live_entries": false
+          },
+          "remote": null
+        },
+        {
+          "id": "22222222222222222222222222222222",
+          "local": {
+            "time": 1766700000,
+            "parent_id": null,
+            "location_changed": 1766700000,
+            "properties_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+            "has_live_entries": false
+          },
+          "remote": {
+            "time": 1766700000,
+            "parent_id": null,
+            "location_changed": 1766700000,
+            "properties_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+            "has_live_entries": false
+          }
+        },
+        {
+          "id": "33333333333333333333333333333333",
+          "local": {
+            "time": 1766700000,
+            "parent_id": null,
+            "location_changed": 1766700000,
+            "properties_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+            "has_live_entries": false
+          },
+          "remote": {
+            "time": 1766700000,
+            "parent_id": null,
+            "location_changed": 1766700000,
+            "properties_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+            "has_live_entries": false
+          }
+        },
+        {
+          "id": "44444444444444444444444444444444",
+          "local": {
+            "time": 1766700000,
+            "parent_id": "22222222222222222222222222222222",
+            "location_changed": 1766700050,
+            "properties_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+            "has_live_entries": false
+          },
+          "remote": {
+            "time": 1766700000,
+            "parent_id": "33333333333333333333333333333333",
+            "location_changed": 1766700050,
+            "properties_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+            "has_live_entries": false
+          }
+        }
+      ],
+      "deleted_local": [],
+      "deleted_remote": [
+        {
+          "id": "11111111111111111111111111111111",
+          "time": 1766700100
+        }
+      ]
+    },
+    "master_key": {
+      "keys_differ": false,
+      "local_changed": 1766700000,
+      "remote_changed": 1766700000
+    },
+    "fields": {
+      "name": {
+        "local": {
+          "time": 1766700000,
+          "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "remote": {
+          "time": 1766700000,
+          "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+        }
+      },
+      "description": {
+        "local": {
+          "time": 1766700000,
+          "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "remote": {
+          "time": 1766700000,
+          "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+        }
+      },
+      "default_user_name": {
+        "local": {
+          "time": 1766700000,
+          "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "remote": {
+          "time": 1766700000,
+          "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+        }
+      },
+      "settings": {
+        "local": {
+          "time": 1766700000,
+          "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "remote": {
+          "time": 1766700000,
+          "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+        }
+      }
+    }
+  },
+  "expected": {
+    "custom_data": {
+      "entries": [],
+      "deleted": [],
+      "local_changed": false,
+      "remote_changed": false
+    },
+    "custom_icons": {
+      "items": [],
+      "deleted": [],
+      "local_changed": false,
+      "remote_changed": false
+    },
+    "groups": {
+      "items": [
+        {
+          "id": "11111111111111111111111111111111",
+          "source": "local",
+          "time": 1766700000,
+          "parent_id": null,
+          "location_changed": 1766700000,
+          "properties_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        {
+          "id": "22222222222222222222222222222222",
+          "source": "local",
+          "time": 1766700000,
+          "parent_id": null,
+          "location_changed": 1766700000,
+          "properties_digest": "2222222222222222222222222222222222222222222222222222222222222222"
+        },
+        {
+          "id": "33333333333333333333333333333333",
+          "source": "local",
+          "time": 1766700000,
+          "parent_id": null,
+          "location_changed": 1766700000,
+          "properties_digest": "3333333333333333333333333333333333333333333333333333333333333333"
+        },
+        {
+          "id": "44444444444444444444444444444444",
+          "source": "local",
+          "time": 1766700000,
+          "parent_id": "33333333333333333333333333333333",
+          "location_changed": 1766700050,
+          "properties_digest": "4444444444444444444444444444444444444444444444444444444444444444"
+        }
+      ],
+      "deleted": [],
+      "local_changed": true,
+      "remote_changed": true
+    },
+    "master_key": {
+      "selection": "keep_same",
+      "local_changed": false,
+      "remote_changed": false
+    },
+    "fields": {
+      "name": {
+        "source": "local",
+        "time": 1766700000,
+        "value_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "local_changed": false,
+        "remote_changed": false
+      },
+      "description": {
+        "source": "local",
+        "time": 1766700000,
+        "value_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "local_changed": false,
+        "remote_changed": false
+      },
+      "default_user_name": {
+        "source": "local",
+        "time": 1766700000,
+        "value_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "local_changed": false,
+        "remote_changed": false
+      },
+      "settings": {
+        "source": "local",
+        "time": 1766700000,
+        "value_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "local_changed": false,
+        "remote_changed": false
+      }
+    },
+    "local_changed": true,
+    "remote_changed": true
+  }
+}

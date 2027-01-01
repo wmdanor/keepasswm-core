@@ -1,0 +1,96 @@
+{
+  "id": "digests",
+  "description": "Canonical cross-platform SHA-256 vectors for kpwm-icon-digest-v1, kpwm-settings-digest-v1, utf8_scalar_digest, and kpwm-group-digest-v1.",
+  "rules": 1,
+  "kind": "metadata_digests",
+  "icon_vectors": [
+    {
+      "id": "icon_a",
+      "uuid": "0102030405060708090a0b0c0d0e0f10",
+      "name": "icon-a",
+      "data_b64": "AQID",
+      "expected_digest": "b090ad9ad3847aa5e1113f056780be77b77e8c225b576f36f7b665a132fc5b84"
+    },
+    {
+      "id": "icon_b",
+      "uuid": "0102030405060708090a0b0c0d0e0f10",
+      "name": "icon-b",
+      "data_b64": "BAUG",
+      "expected_digest": "42c22b8e4315b8bc404881550e6f348515c0724423fa6aaf39bbfaf4abc18ae4"
+    }
+  ],
+  "settings_vectors": [
+    {
+      "id": "settings_a",
+      "color": "#112233",
+      "protect_title": false,
+      "protect_username": true,
+      "protect_password": true,
+      "protect_url": false,
+      "protect_notes": true,
+      "expected_digest": "45b580b99bbb1251d2d7ebeb8908e1f77a30042ea1e80bccdd2f5f3dccbb4217"
+    },
+    {
+      "id": "settings_b",
+      "color": "",
+      "protect_title": false,
+      "protect_username": false,
+      "protect_password": true,
+      "protect_url": false,
+      "protect_notes": false,
+      "expected_digest": "2d57391ca950d5341a81401e7780ca735f947d6a914019b1042e7133f018576a"
+    }
+  ],
+  "utf8_scalar_vectors": [
+    {
+      "id": "value_alpha",
+      "value": "value-alpha",
+      "expected_digest": "09c0e8c7692933b378d5be0dc0f1f5ae9369eedaa977b281a16235939f0ccb2e"
+    },
+    {
+      "id": "value_beta",
+      "value": "value-beta",
+      "expected_digest": "d8fa9b2f5ed0f5ea54ea5c4a8fa0d3ba68f01d75b78f6606ee6a54c1630753db"
+    }
+  ],
+  "group_vectors": [
+    {
+      "id": "group_basic",
+      "uuid": "101112131415161718191a1b1c1d1e1f",
+      "name": "Work",
+      "notes": "Line1\r\nLine2",
+      "icon_id": 48,
+      "custom_icon_uuid": "00000000000000000000000000000000",
+      "expires": false,
+      "expiry_time": 1766709999,
+      "default_auto_type_sequence": "{USERNAME}{TAB}{PASSWORD}{ENTER}",
+      "enable_auto_type": 0,
+      "enable_searching": 1,
+      "tags": "work;team",
+      "custom_data": {},
+      "expected_digest": "07d2c36e746d48d3ae01af99d1a5692dade8e714382748b2bec9eb6088ff44e8"
+    },
+    {
+      "id": "group_custom_icon_and_data",
+      "uuid": "202122232425262728292a2b2c2d2e2f",
+      "name": "Vault",
+      "notes": "Notes",
+      "icon_id": 12,
+      "custom_icon_uuid": "aabbccddeeff00112233445566778899",
+      "expires": true,
+      "expiry_time": 1766800000,
+      "default_auto_type_sequence": "",
+      "enable_auto_type": 2,
+      "enable_searching": 2,
+      "tags": "",
+      "custom_data": {
+        "beta": "2",
+        "alpha": "line1\rline2",
+        "_LAST_MODIFIED": "ignored",
+        "KPXC_RANDOM_SLUG": "ignored",
+        "KEEPASSWM_DELETED_CUSTOM_DATA": "ignored"
+      },
+      "expected_digest": "bd8132edee4d64e125d641435676715992dc47ee62d76b6012df45d97a83a591"
+    }
+  ]
+}

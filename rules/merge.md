@@ -14,7 +14,7 @@
 - **No secrets cross the boundary:** `keepasswm-core` never receives entry titles, usernames, passwords, notes, attachments, URLs, tags, or custom fields. The host app computes each revision's canonical fingerprint (`kpwm-entry-digest-v1`) and canonical byte size (`kpwm-entry-size-v1`) in-process and passes only `(id, time, digest, size)` metadata plus deletion tombstones.
 - **Fingerprints remain sensitive:** Because `kpwm-entry-digest-v1` is derived from entry secrets, neither `keepasswm-core` nor host apps may log, persist, or transmit digests or entry IDs in diagnostics or error messages.
 - **Pure and deterministic:** `merge.plan` performs no I/O, networking, logging, clock reads, randomness, or global state mutation. Identical inputs always produce byte-for-byte identical outputs.
-- **Out of scope for Version 1:** Group moves/deletions, custom icons table, and database metadata settings other than adopting `output.effective_limits` (`HistoryMaxItems`/`HistoryMaxSize`, which is required by Section 7) remain outside `merge` v1 (planned for module `1b` if cross-platform differences appear).
+- **Out of scope for `merge.plan` Version 1:** Group moves/deletions, custom icons table, vault `CustomData`, master key selection, and database metadata settings other than adopting `output.effective_limits` (`HistoryMaxItems`/`HistoryMaxSize`, which is required by Section 7) are specified separately in [`rules/merge-metadata.md`](merge-metadata.md) (`merge.plan_metadata`, rules version `1`).
 
 ---
 

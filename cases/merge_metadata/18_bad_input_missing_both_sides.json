@@ -1,0 +1,81 @@
+{
+  "id": "18_bad_input_missing_both_sides",
+  "description": "Rejects custom icon item where both local and remote are null.",
+  "rules": 1,
+  "kind": "bad_input",
+  "expected_status": "BAD_INPUT",
+  "request": {
+    "op": "merge.plan_metadata",
+    "rules": 1,
+    "input": {
+      "custom_data": {
+        "entries": [],
+        "deleted_local": [],
+        "deleted_remote": []
+      },
+      "custom_icons": {
+        "items": [
+          {
+            "id": "11111111111111111111111111111111",
+            "local": null,
+            "remote": null
+          }
+        ],
+        "deleted_local": [],
+        "deleted_remote": []
+      },
+      "groups": {
+        "items": [],
+        "deleted_local": [],
+        "deleted_remote": []
+      },
+      "master_key": {
+        "keys_differ": false,
+        "local_changed": 1766700000,
+        "remote_changed": 1766700000
+      },
+      "fields": {
+        "name": {
+          "local": {
+            "time": 1766700000,
+            "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+          },
+          "remote": {
+            "time": 1766700000,
+            "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+          }
+        },
+        "description": {
+          "local": {
+            "time": 1766700000,
+            "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+          },
+          "remote": {
+            "time": 1766700000,
+            "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+          }
+        },
+        "default_user_name": {
+          "local": {
+            "time": 1766700000,
+            "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+          },
+          "remote": {
+            "time": 1766700000,
+            "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+          }
+        },
+        "settings": {
+          "local": {
+            "time": 1766700000,
+            "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+          },
+          "remote": {
+            "time": 1766700000,
+            "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+          }
+        }
+      }
+    }
+  }
+}

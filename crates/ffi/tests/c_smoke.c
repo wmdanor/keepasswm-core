@@ -36,6 +36,7 @@ int main(void) {
     }
     if (!assert_contains(out_ptr, out_len, "\"core.ping\"") ||
         !assert_contains(out_ptr, out_len, "\"merge.plan\"") ||
+        !assert_contains(out_ptr, out_len, "\"merge.plan_metadata\"") ||
         !assert_contains(out_ptr, out_len, "\"sync.encode_client_request\"") ||
         !assert_contains(out_ptr, out_len, "\"sync.decode_server_payload\"") ||
         !assert_contains(out_ptr, out_len, "\"sync.decode_server_frame\"") ||

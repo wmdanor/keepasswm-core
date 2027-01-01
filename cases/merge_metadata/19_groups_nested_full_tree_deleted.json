@@ -1,0 +1,194 @@
+{
+  "id": "19_groups_nested_full_tree_deleted",
+  "description": "Nested empty groups with tombstones newer than their times are both deleted bottom-up while root survives.",
+  "rules": 1,
+  "kind": "metadata_merge",
+  "input": {
+    "custom_data": {
+      "entries": [],
+      "deleted_local": [],
+      "deleted_remote": []
+    },
+    "custom_icons": {
+      "items": [],
+      "deleted_local": [],
+      "deleted_remote": []
+    },
+    "groups": {
+      "items": [
+        {
+          "id": "00000000000000000000000000000000",
+          "local": {
+            "time": 1766700000,
+            "parent_id": null,
+            "location_changed": 1766700000,
+            "properties_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+            "has_live_entries": false
+          },
+          "remote": {
+            "time": 1766700000,
+            "parent_id": null,
+            "location_changed": 1766700000,
+            "properties_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+            "has_live_entries": false
+          }
+        },
+        {
+          "id": "11111111111111111111111111111111",
+          "local": {
+            "time": 1766700010,
+            "parent_id": "00000000000000000000000000000000",
+            "location_changed": 1766700010,
+            "properties_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "has_live_entries": false
+          },
+          "remote": null
+        },
+        {
+          "id": "22222222222222222222222222222222",
+          "local": {
+            "time": 1766700020,
+            "parent_id": "11111111111111111111111111111111",
+            "location_changed": 1766700020,
+            "properties_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "has_live_entries": false
+          },
+          "remote": null
+        }
+      ],
+      "deleted_local": [],
+      "deleted_remote": [
+        {
+          "id": "11111111111111111111111111111111",
+          "time": 1766700100
+        },
+        {
+          "id": "22222222222222222222222222222222",
+          "time": 1766700100
+        }
+      ]
+    },
+    "master_key": {
+      "keys_differ": false,
+      "local_changed": 1766700000,
+      "remote_changed": 1766700000
+    },
+    "fields": {
+      "name": {
+        "local": {
+          "time": 1766700000,
+          "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "remote": {
+          "time": 1766700000,
+          "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+        }
+      },
+      "description": {
+        "local": {
+          "time": 1766700000,
+          "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "remote": {
+          "time": 1766700000,
+          "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+        }
+      },
+      "default_user_name": {
+        "local": {
+          "time": 1766700000,
+          "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "remote": {
+          "time": 1766700000,
+          "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+        }
+      },
+      "settings": {
+        "local": {
+          "time": 1766700000,
+          "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "remote": {
+          "time": 1766700000,
+          "value_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+        }
+      }
+    }
+  },
+  "expected": {
+    "custom_data": {
+      "entries": [],
+      "deleted": [],
+      "local_changed": false,
+      "remote_changed": false
+    },
+    "custom_icons": {
+      "items": [],
+      "deleted": [],
+      "local_changed": false,
+      "remote_changed": false
+    },
+    "groups": {
+      "items": [
+        {
+          "id": "00000000000000000000000000000000",
+          "source": "local",
+          "time": 1766700000,
+          "parent_id": null,
+          "location_changed": 1766700000,
+          "properties_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+        }
+      ],
+      "deleted": [
+        {
+          "id": "11111111111111111111111111111111",
+          "time": 1766700100
+        },
+        {
+          "id": "22222222222222222222222222222222",
+          "time": 1766700100
+        }
+      ],
+      "local_changed": true,
+      "remote_changed": false
+    },
+    "master_key": {
+      "selection": "keep_same",
+      "local_changed": false,
+      "remote_changed": false
+    },
+    "fields": {
+      "name": {
+        "source": "local",
+        "time": 1766700000,
+        "value_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "local_changed": false,
+        "remote_changed": false
+      },
+      "description": {
+        "source": "local",
+        "time": 1766700000,
+        "value_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "local_changed": false,
+        "remote_changed": false
+      },
+      "default_user_name": {
+        "source": "local",
+        "time": 1766700000,
+        "value_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "local_changed": false,
+        "remote_changed": false
+      },
+      "settings": {
+        "source": "local",
+        "time": 1766700000,
+        "value_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "local_changed": false,
+        "remote_changed": false
+      }
+    },
+    "local_changed": true,
+    "remote_changed": false
+  }
+}

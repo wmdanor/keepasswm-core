@@ -34,6 +34,7 @@ typedef int32_t kpwm_status_t;
  * Supported v1 operations (`rules: 1`, also discoverable via kpwm_core_version()):
  *   - "core.ping"                  : Echo smoke test
  *   - "merge.plan"                 : Entry/history/tombstone database merge planner
+ *   - "merge.plan_metadata"        : Vault custom data/icon/group/master-key/metadata merge planner
  *   - "sync.encode_client_request" : Encode a kpwm-sync-v1 ClientRequest to base64 framed Protobuf
  *   - "sync.decode_server_payload" : Decode a base64 unframed kpwm-sync-v1 ServerFrame payload
  *   - "sync.decode_server_frame"   : Decode a base64 length-prefixed kpwm-sync-v1 ServerFrame
