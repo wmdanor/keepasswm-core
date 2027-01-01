@@ -64,8 +64,8 @@ If a problem is already solved by the Rust standard library or a proven crate al
 
 Choose in this order:
 1. The Rust standard library (`std`, `core`).
-2. Crates already in `Cargo.toml` (`serde`, `serde_json`, `base64`, `prost`) and policy-approved cryptographic or protocol crates governed by [`rules/crypto-policy.md`](rules/crypto-policy.md).
-3. A new dependency only when 1 and 2 cannot do the job and hand-writing would be risky. It must be widely used, actively maintained, GPL-3.0-compatible (allowed by `deny.toml`), compliant with [`rules/crypto-policy.md`](rules/crypto-policy.md) if cryptographic, and explicitly justified in the PR description. Never add a dependency for something a few clear lines can do.
+2. Crates already in `Cargo.toml` (`serde`, `serde_json`, `base64`, `prost`).
+3. A new dependency (including any new cryptographic or protocol crate) only when 1 and 2 cannot do the job and hand-writing would be risky. It must be widely used, actively maintained, GPL-3.0-compatible (allowed by `deny.toml`), compliant with [`rules/crypto-policy.md`](rules/crypto-policy.md) if cryptographic or protocol-related, and explicitly justified in the PR description. Never add a dependency for something a few clear lines can do.
 4. Hand-written code only when none of the above fits. Explain why in the PR description and cover edge cases and malformed inputs with tests.
 
 **Never hand-write these:**
