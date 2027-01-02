@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/ffi",
     "crates/merge",
+    "crates/release_sign",
     "crates/release_verify",
     "crates/sync_protocol",
 ]
@@ -17,7 +18,9 @@ publish = false
 [workspace.dependencies]
 base16ct = { version = "1.0.0", default-features = false, features = ["alloc"] }
 base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
+clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 ctutils = { version = "0.4.9", default-features = false }
+getrandom = { version = "0.4.4", default-features = false, features = ["sys_rng"] }
 ml-dsa = { version = "0.1.3", default-features = false, features = ["alloc", "pkcs8"] }
 pkcs8 = { version = "0.11.0", default-features = false, features = ["pem"] }
 proptest = { version = "1.12", default-features = false, features = ["std"] }
@@ -28,6 +31,7 @@ serde_json = { version = "1.0.157", default-features = false, features = ["std"]
 sha2 = { version = "0.11.3", default-features = false }
 slh-dsa = { version = "0.2.0", default-features = false, features = ["alloc"] }
 time = { version = "0.3.55", default-features = false, features = ["parsing"] }
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

@@ -235,6 +235,82 @@ pub fn verify_root_chain(input: &VerifyRootChainInput) -> Result<VerifiedRootCha
     })
 }
 
+/// Verify a single sequential Root rotation step (`prev_root(N) -> next_root(N+1)`) and enforce
+/// that `next_root` is unexpired at `now_utc`.
+///
+/// # Errors
+/// Fails closed on any schema, version-gap, dual-family old+new Root signature, or expiry violation.
+pub fn verify_root_transition(
+    prev_root_json: &str,
+    next_root_json: &str,
+    now_utc: crate::types::UnixSeconds,
+) -> Result<TufVersion, VerifyError> {
+    let prev = parse_and_self_verify_root(prev_root_json)?;
+    let expected_ver = prev.version.checked_next()?;
+    let next = parse_root_metadata(next_root_json)?;
+    if next.version != expected_ver {
+        return Err(VerifyError::RootVersionGap);
+    }
+    verify_role_signatures(
+        &next.canonical_signed,
+        &next.signatures,
+        &prev.root_role,
+        &prev.keys,
+    )?;
+    verify_role_signatures(
+        &next.canonical_signed,
+        &next.signatures,
+        &next.root_role,
+        &next.keys,
+    )?;
+    if next.expires <= now_utc {
+        return Err(VerifyError::RootExpired);
+    }
+    Ok(next.version)
+}
+
+/// Verify a signed `targets.json` against a trusted `root.json` at `now_utc` without requiring
+/// `snapshot.json` or `timestamp.json` (used by role-separated `targets` signing jobs before
+/// the downstream freshness job runs).
+///
+/// Enforces dual-family PQ signatures, non-expiry of both `root` and `targets`, absence of
+/// v1 `delegations`, non-empty `targets` map, and strict §3.3 custom metadata, target path,
+/// and paired Android fields on every target entry.
+///
+/// # Errors
+/// Fails closed on any Root, signature, expiry, schema, or target-path violation.
+pub fn verify_targets_standalone(
+    root_json: &str,
+    targets_json: &str,
+    now_utc: crate::types::UnixSeconds,
+) -> Result<TufVersion, VerifyError> {
+    let root = parse_and_self_verify_root(root_json)?;
+    if root.expires <= now_utc {
+        return Err(VerifyError::RootExpired);
+    }
+    let targets = parse_targets_metadata(targets_json)?;
+    verify_role_signatures(
+        &targets.canonical_signed,
+        &targets.signatures,
+        &root.targets_role,
+        &root.keys,
+    )?;
+    if targets.expires <= now_utc {
+        return Err(VerifyError::TargetsExpired);
+    }
+    if targets.targets.is_empty() {
+        return Err(VerifyError::TargetNotFound);
+    }
+    for (path, entry) in &targets.targets {
+        let custom = parse_target_custom(entry.custom.as_ref())?;
+        let _ = TargetPath::parse_for_client(path, custom.channel, &custom.repo)?;
+        if custom.android_package_id.is_some() != custom.android_version_code.is_some() {
+            return Err(VerifyError::TargetMetadataMismatch);
+        }
+    }
+    Ok(targets.version)
+}
+
 /// Pure constant-time verification of a streamed artifact's exact byte length and SHA-256 digest
 /// (`rules/release-signing.md` Section 4.2 Step 7).
 ///
@@ -1098,6 +1174,73 @@ mod tests {
         assert_eq!(
             verify_target_selection_step(&input_wrong_pkg, &targets_wrong_pkg),
             Err(VerifyError::TargetMetadataMismatch)
+        );
+    }
+
+    #[test]
+    fn standalone_helpers_enforce_keyid_root_transition_and_targets_invariants() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../cases/release_verify/03_tuf_pq_vectors.json");
+        let doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let fx = &doc["fixtures"];
+        let root_v1 = fx["stable_root_v1"].as_str().unwrap();
+        let root_v2 = fx["stable_root_v2_ops_rotated"].as_str().unwrap();
+        let targets_v1 = fx["stable_targets_v1"].as_str().unwrap();
+        let targets_v2 = fx["stable_targets_v2"].as_str().unwrap();
+        let targets_exp = fx["stable_targets_v1_expired"].as_str().unwrap();
+        let now = UnixSeconds::new(1_800_000_000);
+
+        // compute_keyid matches root keys and rejects unknown/invalid schemes.
+        let r1_json: serde_json::Value = serde_json::from_str(root_v1).unwrap();
+        let (kid, kobj) = r1_json["signed"]["keys"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .next()
+            .unwrap();
+        let computed = crate::crypto::compute_keyid(
+            kobj["keytype"].as_str().unwrap(),
+            kobj["scheme"].as_str().unwrap(),
+            kobj["keyval"]["public"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(computed.as_sha256().to_hex_string(), *kid);
+        assert_eq!(
+            crate::crypto::compute_keyid("fn-dsa", "fn-dsa-1024/1", "pem"),
+            Err(VerifyError::UnsupportedKeyScheme)
+        );
+
+        // verify_root_transition checks version continuity, signatures, and expiry boundary.
+        assert_eq!(
+            verify_root_transition(root_v1, root_v2, now),
+            Ok(TufVersion::new(2).unwrap())
+        );
+        assert_eq!(
+            verify_root_transition(root_v1, root_v1, now),
+            Err(VerifyError::RootVersionGap)
+        );
+        assert_eq!(
+            verify_root_transition(root_v1, root_v2, UnixSeconds::new(2_500_000_000)),
+            Err(VerifyError::RootExpired)
+        );
+
+        // verify_targets_standalone checks valid targets, expired root/targets, and invalid target entries.
+        assert_eq!(
+            verify_targets_standalone(root_v1, targets_v2, now),
+            Ok(TufVersion::new(2).unwrap())
+        );
+        assert_eq!(
+            verify_targets_standalone(root_v1, targets_exp, now),
+            Err(VerifyError::TargetsExpired)
+        );
+        assert_eq!(
+            verify_targets_standalone(root_v1, targets_v1, UnixSeconds::new(2_500_000_000)),
+            Err(VerifyError::RootExpired)
+        );
+        assert_eq!(
+            verify_targets_standalone(root_v1, targets_v1, now),
+            Ok(TufVersion::new(1).unwrap())
         );
     }
 }

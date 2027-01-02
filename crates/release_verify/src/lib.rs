@@ -32,7 +32,7 @@ pub use crate::canonical_json::{
 pub use crate::crypto::{
     ML_DSA_87_PUBLIC_KEY_LEN, ML_DSA_87_SIGNATURE_LEN, OID_ML_DSA_87, OID_SLH_DSA_SHAKE_256S,
     SLH_DSA_SHAKE_256S_PUBLIC_KEY_LEN, SLH_DSA_SHAKE_256S_SIGNATURE_LEN, TAP21_PREFIX_V1,
-    build_tap21_v1_presign_message,
+    build_tap21_v1_presign_message, compute_keyid,
 };
 pub use crate::error::VerifyError;
 pub use crate::metadata::parse_tuf_utc_timestamp;
@@ -45,6 +45,7 @@ pub use crate::types::{
 };
 pub use crate::verifier::{
     verify_artifact_bytes, verify_artifact_digest, verify_metadata, verify_root_chain,
+    verify_root_transition, verify_targets_standalone,
 };
 
 mod types;

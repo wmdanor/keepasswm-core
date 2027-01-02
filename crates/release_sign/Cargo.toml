@@ -1,0 +1,30 @@
+[package]
+name = "keepasswm-core-release-sign"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "keepasswm-release-sign"
+path = "src/main.rs"
+
+[dependencies]
+base16ct = { workspace = true }
+clap = { workspace = true }
+getrandom = { workspace = true }
+keepasswm-core-release-verify = { version = "0.1.0", path = "../release_verify" }
+ml-dsa = { workspace = true, features = ["rand_core", "zeroize"] }
+pkcs8 = { workspace = true }
+semver = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+slh-dsa = { workspace = true, features = ["zeroize"] }
+time = { workspace = true, features = ["formatting", "std"] }
+zeroize = { workspace = true }
+
+[lints]
+workspace = true
