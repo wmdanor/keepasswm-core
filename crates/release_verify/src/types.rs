@@ -100,6 +100,12 @@ impl KeyId {
             .map_err(|_| VerifyError::InvalidKeyId)
     }
 
+    /// Construct a `KeyId` directly from a computed SHA-256 digest.
+    #[must_use]
+    pub const fn from_sha256(digest: Sha256Hex) -> Self {
+        Self(digest)
+    }
+
     /// Access the underlying SHA-256 digest.
     #[must_use]
     pub const fn as_sha256(&self) -> &Sha256Hex {

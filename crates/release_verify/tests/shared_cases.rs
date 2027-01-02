@@ -565,11 +565,87 @@ fn live_deterministic_mldsa87_and_slhdsa_shake256s_root_round_trip() {
     let out = verify_root_chain(&VerifyRootChainInput {
         now_utc: UnixSeconds::new(1_800_000_000),
         expected_genesis_sha256: genesis,
-        genesis_root_json: root_json,
+        genesis_root_json: root_json.clone(),
         root_updates: Vec::new(),
     })
     .unwrap();
     assert_eq!(out.final_version.get(), 1);
+
+    assert_live_targets_standalone(&root_json, &ml_sk, &slh_sk, &ml_kid, &slh_kid);
+}
+
+#[allow(clippy::unwrap_used, reason = "Integration test helper")]
+fn assert_live_targets_standalone(
+    root_json: &str,
+    ml_sk: &ml_dsa::SigningKey<ml_dsa::MlDsa87>,
+    slh_sk: &slh_dsa::SigningKey<slh_dsa::Shake256s>,
+    ml_kid: &str,
+    slh_kid: &str,
+) {
+    use keepasswm_core_release_verify::{
+        TufVersion, VerifyError, build_tap21_v1_presign_message,
+        verify_targets_against_root_ignoring_expiry, verify_targets_standalone,
+    };
+    use serde_json::json;
+
+    let sign_targets = |version: u64, expires: &str| {
+        let t_signed = json!({
+            "_type": "targets",
+            "expires": expires,
+            "spec_version": "1.0.37",
+            "version": version,
+            "targets": {
+                "stable/keepasswm-desktop/2.8.0-wm.12/app.AppImage": {
+                    "custom": {
+                        "android_package_id": null,
+                        "android_version_code": null,
+                        "artifact_kind": "appimage",
+                        "channel": "stable",
+                        "min_updater_version": "2.8.0-wm.10",
+                        "monotonic_build": 42,
+                        "platform": "linux-x86_64",
+                        "repo": "keepasswm-desktop",
+                        "version": "2.8.0-wm.12",
+                    },
+                    "hashes": { "sha256": Sha256Hex::digest_bytes(b"app").to_hex_string() },
+                    "length": 3,
+                }
+            }
+        });
+        let c =
+            canonicalize_json_bytes(t_signed.to_string().as_bytes(), MAX_TARGETS_BYTES).unwrap();
+        let p = build_tap21_v1_presign_message(&c);
+        let ms = ml_sk.expanded_key().sign_deterministic(&p, &[]).unwrap();
+        let ss = slh_sk.try_sign_with_context(&p, &[], None).unwrap();
+        json!({
+            "signed": t_signed,
+            "signatures": [
+                { "keyid": ml_kid, "sig": base16ct::lower::encode_string(&ms.encode()) },
+                { "keyid": slh_kid, "sig": base16ct::lower::encode_string(&ss.to_bytes()) },
+            ]
+        })
+        .to_string()
+    };
+
+    let clean_v2 = sign_targets(2, "2030-01-01T00:00:00Z");
+    let clean_expired_v1 = sign_targets(1, "2026-01-01T00:00:00Z");
+    let now = UnixSeconds::new(1_800_000_000);
+    assert_eq!(
+        verify_targets_standalone(root_json, &clean_v2, now),
+        Ok(TufVersion::new(2).unwrap())
+    );
+    assert_eq!(
+        verify_targets_standalone(root_json, &clean_expired_v1, now),
+        Err(VerifyError::TargetsExpired)
+    );
+    assert_eq!(
+        verify_targets_against_root_ignoring_expiry(root_json, &clean_v2),
+        Ok((TufVersion::new(2).unwrap(), Channel::Stable))
+    );
+    assert_eq!(
+        verify_targets_against_root_ignoring_expiry(root_json, &clean_expired_v1),
+        Ok((TufVersion::new(1).unwrap(), Channel::Stable))
+    );
 }
 
 #[test]

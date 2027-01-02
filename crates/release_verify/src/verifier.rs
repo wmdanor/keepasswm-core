@@ -7,9 +7,9 @@ use crate::metadata::{
     parse_snapshot_metadata, parse_target_custom, parse_targets_metadata, parse_timestamp_metadata,
 };
 use crate::types::{
-    ChannelState, MAX_ROOT_ROTATIONS, MAX_SNAPSHOT_BYTES, MAX_TARGETS_BYTES, Sha256Hex, TargetPath,
-    TufVersion, VerifiedRootChain, VerifiedTarget, VerifyMetadataError, VerifyMetadataInput,
-    VerifyMetadataOutput, VerifyRootChainInput, VerifyStatus,
+    Channel, ChannelState, MAX_ROOT_ROTATIONS, MAX_SNAPSHOT_BYTES, MAX_TARGETS_BYTES, Sha256Hex,
+    TargetPath, TufVersion, UnixSeconds, VerifiedRootChain, VerifiedTarget, VerifyMetadataError,
+    VerifyMetadataInput, VerifyMetadataOutput, VerifyRootChainInput, VerifyStatus,
 };
 
 struct ChannelStateTracker {
@@ -233,6 +233,129 @@ pub fn verify_root_chain(input: &VerifyRootChainInput) -> Result<VerifiedRootCha
         final_version: current.version,
         final_expires_utc: current.expires,
     })
+}
+
+/// Verify a single sequential Root rotation step (`prev_root(N) -> next_root(N+1)`) and enforce
+/// that `next_root` is unexpired at `now_utc`.
+///
+/// # Errors
+/// Fails closed on any schema, version-gap, dual-family old+new Root signature, or expiry violation.
+pub fn verify_root_transition(
+    prev_root_json: &str,
+    next_root_json: &str,
+    now_utc: crate::types::UnixSeconds,
+) -> Result<TufVersion, VerifyError> {
+    let prev = parse_and_self_verify_root(prev_root_json)?;
+    let expected_ver = prev.version.checked_next()?;
+    let next = parse_root_metadata(next_root_json)?;
+    if next.version != expected_ver {
+        return Err(VerifyError::RootVersionGap);
+    }
+    verify_role_signatures(
+        &next.canonical_signed,
+        &next.signatures,
+        &prev.root_role,
+        &prev.keys,
+    )?;
+    verify_role_signatures(
+        &next.canonical_signed,
+        &next.signatures,
+        &next.root_role,
+        &next.keys,
+    )?;
+    if next.expires <= now_utc {
+        return Err(VerifyError::RootExpired);
+    }
+    Ok(next.version)
+}
+
+/// Verify a signed `targets.json` against a trusted `root.json` at `now_utc` without requiring
+/// `snapshot.json` or `timestamp.json` (used by role-separated `targets` signing jobs before
+/// the downstream freshness job runs).
+///
+/// Enforces dual-family PQ signatures, non-expiry of both `root` and `targets`, absence of
+/// v1 `delegations`, non-empty `targets` map, single-channel consistency, valid `SemVer` on
+/// `version` and `min_updater_version`, and strict §3.3 custom metadata, target path,
+/// and paired Android fields on every target entry.
+///
+/// # Errors
+/// Fails closed on any Root, signature, expiry, schema, `SemVer`, channel, or target-path violation.
+pub fn verify_targets_standalone(
+    root_json: &str,
+    targets_json: &str,
+    now_utc: UnixSeconds,
+) -> Result<TufVersion, VerifyError> {
+    let (version, _) = verify_targets_inner(root_json, targets_json, Some(now_utc))?;
+    Ok(version)
+}
+
+/// Cryptographically verify a signed `targets.json` against a trusted `root.json` without
+/// checking metadata expiry (used when validating an existing `targets.json` before merging
+/// and refreshing it).
+///
+/// Enforces `root.json` self-verification, strict `targets.json` parsing (bounded size,
+/// strict JSON, no `delegations`), dual-family PQ signatures under `root.targets_role`,
+/// non-empty `targets` map, single-channel consistency, valid `SemVer` on `version` and
+/// `min_updater_version`, and strict §3.3 custom metadata, target path, and paired Android
+/// fields on every target entry.
+///
+/// # Errors
+/// Fails closed on any Root, signature, schema, `SemVer`, channel, or target-path violation.
+pub fn verify_targets_against_root_ignoring_expiry(
+    root_json: &str,
+    targets_json: &str,
+) -> Result<(TufVersion, Channel), VerifyError> {
+    verify_targets_inner(root_json, targets_json, None)
+}
+
+fn verify_targets_inner(
+    root_json: &str,
+    targets_json: &str,
+    now_utc: Option<UnixSeconds>,
+) -> Result<(TufVersion, Channel), VerifyError> {
+    let root = parse_and_self_verify_root(root_json)?;
+    if let Some(now) = now_utc
+        && root.expires <= now
+    {
+        return Err(VerifyError::RootExpired);
+    }
+    let targets = parse_targets_metadata(targets_json)?;
+    verify_role_signatures(
+        &targets.canonical_signed,
+        &targets.signatures,
+        &root.targets_role,
+        &root.keys,
+    )?;
+    if let Some(now) = now_utc
+        && targets.expires <= now
+    {
+        return Err(VerifyError::TargetsExpired);
+    }
+    let channel = validate_targets_entries(&targets)?;
+    Ok((targets.version, channel))
+}
+
+fn validate_targets_entries(targets: &ParsedTargets) -> Result<Channel, VerifyError> {
+    let mut expected_channel: Option<Channel> = None;
+    for (path, entry) in &targets.targets {
+        let custom = parse_target_custom(entry.custom.as_ref())?;
+        if let Some(ch) = expected_channel {
+            if custom.channel != ch {
+                return Err(VerifyError::ChannelMismatch);
+            }
+        } else {
+            expected_channel = Some(custom.channel);
+        }
+        let _ = TargetPath::parse_for_client(path, custom.channel, &custom.repo)?;
+        let _ = semver::Version::parse(&custom.version).map_err(|_| VerifyError::InvalidSemver)?;
+        if let Some(min_ver) = custom.min_updater_version.as_deref() {
+            let _ = semver::Version::parse(min_ver).map_err(|_| VerifyError::InvalidSemver)?;
+        }
+        if custom.android_package_id.is_some() != custom.android_version_code.is_some() {
+            return Err(VerifyError::TargetMetadataMismatch);
+        }
+    }
+    expected_channel.ok_or(VerifyError::TargetNotFound)
 }
 
 /// Pure constant-time verification of a streamed artifact's exact byte length and SHA-256 digest
@@ -1097,6 +1220,247 @@ mod tests {
         );
         assert_eq!(
             verify_target_selection_step(&input_wrong_pkg, &targets_wrong_pkg),
+            Err(VerifyError::TargetMetadataMismatch)
+        );
+    }
+
+    #[test]
+    fn standalone_helpers_enforce_keyid_root_transition_and_targets_invariants() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../cases/release_verify/03_tuf_pq_vectors.json");
+        let doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let fx = &doc["fixtures"];
+        let root_v1 = fx["stable_root_v1"].as_str().unwrap();
+        let root_v2 = fx["stable_root_v2_ops_rotated"].as_str().unwrap();
+        let targets_v1 = fx["stable_targets_v1"].as_str().unwrap();
+        let targets_v2 = fx["stable_targets_v2"].as_str().unwrap();
+        let targets_exp = fx["stable_targets_v1_expired"].as_str().unwrap();
+        let now = UnixSeconds::new(1_800_000_000);
+
+        // compute_keyid matches root keys and rejects unknown/invalid schemes.
+        let r1_json: serde_json::Value = serde_json::from_str(root_v1).unwrap();
+        let (kid, kobj) = r1_json["signed"]["keys"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .next()
+            .unwrap();
+        let computed = crate::crypto::compute_keyid(
+            kobj["keytype"].as_str().unwrap(),
+            kobj["scheme"].as_str().unwrap(),
+            kobj["keyval"]["public"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(computed.as_sha256().to_hex_string(), *kid);
+        assert_eq!(
+            crate::crypto::compute_keyid("fn-dsa", "fn-dsa-1024/1", "pem"),
+            Err(VerifyError::UnsupportedKeyScheme)
+        );
+
+        // verify_root_transition checks version continuity, signatures, and expiry boundary.
+        assert_eq!(
+            verify_root_transition(root_v1, root_v2, now),
+            Ok(TufVersion::new(2).unwrap())
+        );
+        assert_eq!(
+            verify_root_transition(root_v1, root_v1, now),
+            Err(VerifyError::RootVersionGap)
+        );
+        assert_eq!(
+            verify_root_transition(root_v1, root_v2, UnixSeconds::new(2_500_000_000)),
+            Err(VerifyError::RootExpired)
+        );
+
+        // verify_targets_standalone enforces root/targets expiry and rejects fixtures containing
+        // invalid SemVer targets (`bad-version.AppImage` / `bad-min-updater.AppImage`).
+        assert_eq!(
+            verify_targets_standalone(root_v1, targets_v2, now),
+            Err(VerifyError::InvalidSemver)
+        );
+        assert_eq!(
+            verify_targets_standalone(root_v1, targets_exp, now),
+            Err(VerifyError::TargetsExpired)
+        );
+        let root_exp_ts = parse_root_metadata(root_v1).unwrap().expires;
+        assert_eq!(
+            verify_targets_standalone(root_v1, targets_v1, root_exp_ts),
+            Err(VerifyError::RootExpired)
+        );
+        let targets_exp_ts = parse_targets_metadata(targets_v1).unwrap().expires;
+        assert_eq!(
+            verify_targets_standalone(root_v1, targets_v1, targets_exp_ts),
+            Err(VerifyError::TargetsExpired)
+        );
+        assert_eq!(
+            verify_targets_standalone(root_v1, targets_v1, now),
+            Err(VerifyError::InvalidSemver)
+        );
+
+        // verify_targets_against_root_ignoring_expiry skips expiry (hits InvalidSemver on fixture)
+        // and still rejects tampered signatures before entry validation.
+        assert_eq!(
+            verify_targets_against_root_ignoring_expiry(root_v1, targets_exp),
+            Err(VerifyError::InvalidSemver)
+        );
+        let tampered = targets_v1.replace("2.8.0-wm.", "9.9.9-wm.");
+        assert_eq!(
+            verify_targets_against_root_ignoring_expiry(root_v1, &tampered),
+            Err(VerifyError::InsufficientRoleThreshold)
+        );
+    }
+
+    fn make_entry(
+        ch: &str,
+        repo: &str,
+        ver: &str,
+        min_up: Option<&str>,
+        android: Option<(&str, u64)>,
+    ) -> ParsedTargetEntry {
+        let mut custom = BTreeMap::new();
+        custom.insert("channel".to_owned(), CanonValue::String(ch.to_owned()));
+        custom.insert("repo".to_owned(), CanonValue::String(repo.to_owned()));
+        custom.insert(
+            "platform".to_owned(),
+            CanonValue::String("linux-x86_64".to_owned()),
+        );
+        custom.insert(
+            "artifact_kind".to_owned(),
+            CanonValue::String("appimage".to_owned()),
+        );
+        custom.insert("version".to_owned(), CanonValue::String(ver.to_owned()));
+        custom.insert("monotonic_build".to_owned(), CanonValue::Uint(10));
+        if let Some(m) = min_up {
+            custom.insert(
+                "min_updater_version".to_owned(),
+                CanonValue::String(m.to_owned()),
+            );
+        }
+        if let Some((pkg, code)) = android {
+            if !pkg.is_empty() {
+                custom.insert(
+                    "android_package_id".to_owned(),
+                    CanonValue::String(pkg.to_owned()),
+                );
+            }
+            if code > 0 {
+                custom.insert("android_version_code".to_owned(), CanonValue::Uint(code));
+            }
+        }
+        ParsedTargetEntry {
+            length: 1024,
+            sha256: Sha256Hex::digest_bytes(b"artifact"),
+            custom: Some(custom),
+        }
+    }
+
+    fn parsed_targets_from(entries: BTreeMap<String, ParsedTargetEntry>) -> ParsedTargets {
+        ParsedTargets {
+            canonical_signed: Vec::new(),
+            signatures: Vec::new(),
+            version: TufVersion::new(1).unwrap(),
+            expires: UnixSeconds::new(2_000_000_000),
+            targets: entries,
+        }
+    }
+
+    #[test]
+    fn validate_targets_entries_enforces_semver_channel_and_android_pairing() {
+        assert_eq!(
+            validate_targets_entries(&parsed_targets_from(BTreeMap::new())),
+            Err(VerifyError::TargetNotFound)
+        );
+
+        let mut ok_multi = BTreeMap::new();
+        ok_multi.insert(
+            "stable/keepasswm-desktop/2.8.0-wm.1/a.AppImage".to_owned(),
+            make_entry(
+                "stable",
+                "keepasswm-desktop",
+                "2.8.0-wm.1",
+                Some("2.8.0-wm.0"),
+                None,
+            ),
+        );
+        ok_multi.insert(
+            "stable/keepasswm-android/1.17.0-wm.1/a.apk".to_owned(),
+            make_entry(
+                "stable",
+                "keepasswm-android",
+                "1.17.0-wm.1",
+                None,
+                Some(("io.github.wmdanor.keepasswm", 100)),
+            ),
+        );
+        assert_eq!(
+            validate_targets_entries(&parsed_targets_from(ok_multi.clone())),
+            Ok(Channel::Stable)
+        );
+
+        // Preview single-channel succeeds and returns Preview.
+        let mut preview_only = BTreeMap::new();
+        preview_only.insert(
+            "preview/keepasswm-desktop/2.8.0-wm.1/a.AppImage".to_owned(),
+            make_entry("preview", "keepasswm-desktop", "2.8.0-wm.1", None, None),
+        );
+        assert_eq!(
+            validate_targets_entries(&parsed_targets_from(preview_only)),
+            Ok(Channel::Preview)
+        );
+
+        // Mixed-channel multi-target MUST fail with ChannelMismatch.
+        let mut mixed = ok_multi.clone();
+        mixed.insert(
+            "preview/keepasswm-desktop/2.8.0-wm.2/b.AppImage".to_owned(),
+            make_entry("preview", "keepasswm-desktop", "2.8.0-wm.2", None, None),
+        );
+        assert_eq!(
+            validate_targets_entries(&parsed_targets_from(mixed)),
+            Err(VerifyError::ChannelMismatch)
+        );
+
+        // Invalid custom.version SemVer MUST fail with InvalidSemver.
+        let mut bad_ver = BTreeMap::new();
+        bad_ver.insert(
+            "stable/keepasswm-desktop/not-semver/a.AppImage".to_owned(),
+            make_entry("stable", "keepasswm-desktop", "not-semver", None, None),
+        );
+        assert_eq!(
+            validate_targets_entries(&parsed_targets_from(bad_ver)),
+            Err(VerifyError::InvalidSemver)
+        );
+
+        // Invalid custom.min_updater_version SemVer MUST fail with InvalidSemver.
+        let mut bad_min = BTreeMap::new();
+        bad_min.insert(
+            "stable/keepasswm-desktop/2.8.0/a.AppImage".to_owned(),
+            make_entry(
+                "stable",
+                "keepasswm-desktop",
+                "2.8.0",
+                Some("bad.ver"),
+                None,
+            ),
+        );
+        assert_eq!(
+            validate_targets_entries(&parsed_targets_from(bad_min)),
+            Err(VerifyError::InvalidSemver)
+        );
+
+        // Unpaired Android fields MUST fail with TargetMetadataMismatch.
+        let mut half_android = BTreeMap::new();
+        half_android.insert(
+            "stable/keepasswm-android/1.17.0/a.apk".to_owned(),
+            make_entry(
+                "stable",
+                "keepasswm-android",
+                "1.17.0",
+                None,
+                Some(("io.github.wmdanor.keepasswm", 0)),
+            ),
+        );
+        assert_eq!(
+            validate_targets_entries(&parsed_targets_from(half_android)),
             Err(VerifyError::TargetMetadataMismatch)
         );
     }

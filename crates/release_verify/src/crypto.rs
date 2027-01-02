@@ -6,9 +6,10 @@ use pkcs8::{ObjectIdentifier, SubjectPublicKeyInfoRef};
 use sha2::{Digest, Sha512};
 use slh_dsa::Shake256s;
 
+use crate::canonical_json::{CanonValue, to_olpc_canonical_json};
 use crate::error::VerifyError;
 use crate::metadata::{RoleSpec, SignatureEntry};
-use crate::types::{KeyId, KeyScheme, PqFamily};
+use crate::types::{KeyId, KeyScheme, PqFamily, Sha256Hex};
 
 /// TAP 21 v1 domain-separation prefix: ASCII `"tuf"` (`0x74, 0x75, 0x66`) + protocol version `0x01`.
 pub const TAP21_PREFIX_V1: [u8; 4] = [0x74, 0x75, 0x66, 0x01];
@@ -201,6 +202,33 @@ pub fn parse_verified_key(
             })
         }
     }
+}
+
+/// Validate a Policy v1 public key `(keytype, scheme, public_pem)` and compute its exact TUF
+/// `keyid` (`SHA-256` of OLPC Canonical JSON of `{"keytype":..,"keyval":{"public":..},"scheme":..}`).
+///
+/// # Errors
+/// Returns [`VerifyError::UnsupportedKeyScheme`] for unsupported/unknown schemes or
+/// [`VerifyError::InvalidPublicKey`] if the RFC 7468 PEM / RFC 9881 / RFC 9909 SPKI is invalid.
+pub fn compute_keyid(keytype: &str, scheme: &str, public_pem: &str) -> Result<KeyId, VerifyError> {
+    if dispatch_key_scheme(keytype, scheme)?.is_none() {
+        return Err(VerifyError::UnsupportedKeyScheme);
+    }
+    let _ = parse_verified_key(keytype, scheme, public_pem)?;
+
+    let key_obj = CanonValue::Object(BTreeMap::from([
+        ("keytype".to_owned(), CanonValue::String(keytype.to_owned())),
+        (
+            "keyval".to_owned(),
+            CanonValue::Object(BTreeMap::from([(
+                "public".to_owned(),
+                CanonValue::String(public_pem.to_owned()),
+            )])),
+        ),
+        ("scheme".to_owned(), CanonValue::String(scheme.to_owned())),
+    ]));
+    let canonical = to_olpc_canonical_json(&key_obj)?;
+    Ok(KeyId::from_sha256(Sha256Hex::digest_bytes(&canonical)))
 }
 
 fn verify_single_signature(
