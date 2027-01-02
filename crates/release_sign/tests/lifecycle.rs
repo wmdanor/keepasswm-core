@@ -19,13 +19,16 @@ use keepasswm_core_release_sign::cli::run_from_args_with_env;
 use keepasswm_core_release_sign::error::SignError;
 use keepasswm_core_release_sign::io_util::read_private_key_file;
 use keepasswm_core_release_sign::keys::{LoadedSigningKey, SigningScheme, decode_private_key_pem};
-use keepasswm_core_release_sign::tuf::{build_and_sign_freshness, resolve_now};
-use keepasswm_core_release_verify::{
-    Channel, MonotonicBuild, Sha256Hex, TargetExpectation, TufVersion, UnixSeconds, VerifyError,
-    VerifyMetadataInput, VerifyRootChainInput, VerifyStatus, verify_artifact_bytes,
-    verify_metadata, verify_root_chain,
+use keepasswm_core_release_sign::tuf::{
+    TargetSpec, build_and_sign_freshness, build_and_sign_targets, resolve_now,
 };
-use serde_json::Value;
+use keepasswm_core_release_verify::{
+    Channel, MAX_TARGETS_BYTES, MonotonicBuild, Sha256Hex, TargetExpectation, TufVersion,
+    UnixSeconds, VerifyError, VerifyMetadataInput, VerifyRootChainInput, VerifyStatus,
+    canonicalize_json_bytes, verify_artifact_bytes, verify_metadata, verify_root_chain,
+    verify_targets_standalone,
+};
+use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_keepasswm-release-sign");
 const NOW: &str = "2027-01-15T12:00:00Z";
@@ -393,4 +396,170 @@ fn self_verify_refuses_wrong_role_keys_before_write() {
         ))
     ));
     let _ = fs::remove_dir_all(&d);
+}
+
+fn sign_raw_envelope(signed: &Value, signers: [&LoadedSigningKey; 2]) -> String {
+    let bytes = serde_json::to_vec(signed).unwrap();
+    let canon = canonicalize_json_bytes(&bytes, MAX_TARGETS_BYTES).unwrap();
+    let sigs: Vec<Value> = signers
+        .iter()
+        .map(|sk| {
+            json!({
+                "keyid": sk.keyid().as_sha256().to_hex_string(),
+                "sig": sk.sign_canonical_signed(&canon).unwrap(),
+            })
+        })
+        .collect();
+    serde_json::to_string(&json!({ "signatures": sigs, "signed": signed })).unwrap()
+}
+
+#[test]
+fn existing_targets_requires_valid_signatures_channel_and_allows_expired_refresh() {
+    let fx = shared();
+    let r1 = fs::read_to_string(&fx.root_v1_p).unwrap();
+    let t1 = fs::read_to_string(&fx.targets_v1_p).unwrap();
+    let [tm, ts] = fx.tgt_k.sks();
+    let [rm, rs] = fx.root_k.sks();
+    let now = resolve_now(Some(NOW)).unwrap();
+    let v2 = TufVersion::new(2).unwrap();
+
+    let apk_spec = TargetSpec {
+        channel: Channel::Stable,
+        target_path: APK_V1.to_owned(),
+        repo: "keepasswm-android".to_owned(),
+        platform: "android-arm64".to_owned(),
+        artifact_kind: "apk".to_owned(),
+        app_version: "1.17.0-wm.12".to_owned(),
+        monotonic_build: MonotonicBuild::new(42).unwrap(),
+        min_updater_version: None,
+        android_package_id: Some("io.github.wmdanor.keepasswm".to_owned()),
+        android_version_code: Some(117_012),
+        artifact_length: 12,
+        artifact_sha256: Sha256Hex::digest_bytes(b"android-apk!"),
+    };
+
+    // 1. Tampered existing targets must fail closed with InsufficientRoleThreshold.
+    let tampered = t1.replace("2.8.0-wm.12", "2.8.0-wm.99");
+    let res = build_and_sign_targets(&r1, Some(&tampered), v2, now, EXP, &apk_spec, [&tm, &ts]);
+    assert!(matches!(
+        res,
+        Err(SignError::SelfVerifyFailed(
+            VerifyError::InsufficientRoleThreshold
+        ))
+    ));
+
+    // 2. Unsigned existing targets must fail closed with InsufficientRoleThreshold.
+    let mut unsigned_doc: Value = serde_json::from_str(&t1).unwrap();
+    unsigned_doc["signatures"] = json!([]);
+    let unsigned = serde_json::to_string(&unsigned_doc).unwrap();
+    let res = build_and_sign_targets(&r1, Some(&unsigned), v2, now, EXP, &apk_spec, [&tm, &ts]);
+    assert!(matches!(
+        res,
+        Err(SignError::SelfVerifyFailed(
+            VerifyError::InsufficientRoleThreshold
+        ))
+    ));
+
+    // 3. Wrong-key signed existing targets (signed with root keys instead of targets keys).
+    let wrong_key = sign_raw_envelope(&unsigned_doc["signed"], [&rm, &rs]);
+    let res = build_and_sign_targets(&r1, Some(&wrong_key), v2, now, EXP, &apk_spec, [&tm, &ts]);
+    assert!(matches!(
+        res,
+        Err(SignError::SelfVerifyFailed(
+            VerifyError::InsufficientRoleThreshold
+        ))
+    ));
+
+    // 4. Wrong-channel existing targets (valid signed stable targets merged into preview build).
+    let mut preview_spec = apk_spec.clone();
+    preview_spec.channel = Channel::Preview;
+    preview_spec.target_path = APK_V1.replacen("stable/", "preview/", 1);
+    let res = build_and_sign_targets(&r1, Some(&t1), v2, now, EXP, &preview_spec, [&tm, &ts]);
+    assert!(matches!(
+        res,
+        Err(SignError::SelfVerifyFailed(VerifyError::ChannelMismatch))
+    ));
+
+    // 5. Validly signed EXPIRED existing targets must be accepted for refresh/merge!
+    let mut expired_signed = unsigned_doc["signed"].clone();
+    expired_signed["expires"] = json!("2026-01-01T00:00:00Z");
+    let expired_t = sign_raw_envelope(&expired_signed, [&tm, &ts]);
+    assert_eq!(
+        verify_targets_standalone(&r1, &expired_t, now),
+        Err(VerifyError::TargetsExpired)
+    );
+    let (refreshed, count) =
+        build_and_sign_targets(&r1, Some(&expired_t), v2, now, EXP, &apk_spec, [&tm, &ts]).unwrap();
+    assert_eq!(count, 2);
+    assert_eq!(verify_targets_standalone(&r1, &refreshed, now), Ok(v2));
+}
+
+fn raw_target(ch: &str, repo: &str, ver: &str, android: bool, sha: &str) -> Value {
+    json!({
+        "custom": {
+            "android_package_id": if android { Value::from("io.github.wmdanor.keepasswm") } else { Value::Null },
+            "android_version_code": if android { Value::from(117_012_u64) } else { Value::Null },
+            "artifact_kind": if android { "apk" } else { "appimage" },
+            "channel": ch,
+            "min_updater_version": null,
+            "monotonic_build": 42,
+            "platform": if android { "android-arm64" } else { "linux-x86_64" },
+            "repo": repo,
+            "version": ver,
+        },
+        "hashes": { "sha256": sha },
+        "length": 8,
+    })
+}
+
+#[test]
+fn sign_freshness_validates_all_targets_beyond_first() {
+    let fx = shared();
+    let r1 = fs::read_to_string(&fx.root_v1_p).unwrap();
+    let ([tm, ts], [sm, ss], [tsm, tss]) = (fx.tgt_k.sks(), fx.snap_k.sks(), fx.ts_k.sks());
+    let (now, v1) = (resolve_now(Some(NOW)).unwrap(), TufVersion::new(1).unwrap());
+    let sha = Sha256Hex::digest_bytes(b"artifact").to_hex_string();
+
+    // Target 1 (lexicographically first) is valid; Target 2 has invalid SemVer.
+    let bad_semver = sign_raw_envelope(
+        &json!({
+            "_type": "targets", "expires": EXP, "spec_version": "1.0.37", "version": 1,
+            "targets": {
+                APK_V1: raw_target("stable", "keepasswm-android", "1.17.0-wm.12", true, &sha),
+                DESK_V1: raw_target("stable", "keepasswm-desktop", "not-a-semver", false, &sha),
+            },
+        }),
+        [&tm, &ts],
+    );
+    let res = build_and_sign_freshness(
+        &r1,
+        &bad_semver,
+        (v1, v1),
+        now,
+        EXP,
+        [&sm, &ss],
+        [&tsm, &tss],
+    );
+    assert!(matches!(
+        res,
+        Err(SignError::SelfVerifyFailed(VerifyError::InvalidSemver))
+    ));
+
+    // Target 1 (preview/...) is valid; Target 2 (stable/...) mixes channels.
+    let preview_apk = APK_V1.replacen("stable/", "preview/", 1);
+    let mixed = sign_raw_envelope(
+        &json!({
+            "_type": "targets", "expires": EXP, "spec_version": "1.0.37", "version": 1,
+            "targets": {
+                preview_apk: raw_target("preview", "keepasswm-android", "1.17.0-wm.12", true, &sha),
+                DESK_V1: raw_target("stable", "keepasswm-desktop", "2.8.0-wm.12", false, &sha),
+            },
+        }),
+        [&tm, &ts],
+    );
+    let res = build_and_sign_freshness(&r1, &mixed, (v1, v1), now, EXP, [&sm, &ss], [&tsm, &tss]);
+    assert!(matches!(
+        res,
+        Err(SignError::SelfVerifyFailed(VerifyError::ChannelMismatch))
+    ));
 }

@@ -1,17 +1,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use keepasswm_core_release_verify::{
-    Channel, KeyId, MAX_ROOT_BYTES, MAX_TARGETS_BYTES, MonotonicBuild, Sha256Hex,
-    TargetExpectation, TargetPath, TufVersion, UnixSeconds, VerifyMetadataInput,
-    VerifyRootChainInput, canonicalize_json_bytes, parse_strict_json, parse_tuf_utc_timestamp,
-    verify_metadata, verify_root_chain, verify_root_transition, verify_targets_standalone,
+    Channel, KeyId, MAX_ROOT_BYTES, MAX_SNAPSHOT_BYTES, MAX_TARGETS_BYTES, MAX_TIMESTAMP_BYTES,
+    MonotonicBuild, Sha256Hex, TargetExpectation, TargetPath, TufVersion, UnixSeconds, VerifyError,
+    VerifyMetadataInput, VerifyRootChainInput, canonicalize_json_bytes, parse_strict_json,
+    parse_tuf_utc_timestamp, verify_metadata, verify_root_chain, verify_root_transition,
+    verify_targets_against_root_ignoring_expiry, verify_targets_standalone,
 };
 use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::error::SignError;
-use crate::keys::{LoadedPublicKey, LoadedSigningKey};
+use crate::keys::{LoadedPublicKey, LoadedSigningKey, SigningScheme};
 
 /// TUF specification version emitted in all signed metadata.
 pub const TUF_SPEC_VERSION: &str = "1.0.37";
@@ -111,6 +112,13 @@ pub fn build_and_sign_root(
 
     let (mut keys, mut roles, mut seen) = (Map::new(), Map::new(), BTreeSet::new());
     for (name, pair) in role_pubs {
+        if pair.mldsa.scheme != SigningScheme::MlDsa87
+            || pair.slhdsa.scheme != SigningScheme::SlhDsaShake256s
+        {
+            return Err(SignError::InvalidKeyFormat(
+                "role requires ML-DSA-87 and SLH-DSA-SHAKE-256s keys",
+            ));
+        }
         for pk in [&pair.mldsa, &pair.slhdsa] {
             if !seen.insert(pk.keyid) {
                 return Err(SignError::InvalidArgument("roles must use distinct keys"));
@@ -182,7 +190,7 @@ pub fn build_and_sign_targets(
     }
 
     let mut targets = match existing_targets_json {
-        Some(raw) => load_existing_targets(raw, spec.channel)?,
+        Some(raw) => load_existing_targets(root_json, raw, spec.channel)?,
         None => Map::new(),
     };
     targets.insert(
@@ -227,6 +235,7 @@ pub fn build_and_sign_freshness(
     timestamp_signers: [&LoadedSigningKey; 2],
 ) -> Result<(String, String), SignError> {
     let (snap_ver, ts_ver) = versions;
+    let _ = verify_targets_standalone(root_json, targets_json, now_utc)?;
     let (targets_ver, channel, expected_target) = extract_targets_summary(targets_json)?;
     let t_len = u64::try_from(targets_json.len()).map_err(|_| SignError::FileTooLarge)?;
     let t_sha = Sha256Hex::digest_bytes(targets_json.as_bytes()).to_hex_string();
@@ -234,7 +243,7 @@ pub fn build_and_sign_freshness(
         "_type": "snapshot", "expires": expires, "spec_version": TUF_SPEC_VERSION, "version": snap_ver.get(),
         "meta": { "targets.json": { "hashes": { "sha256": t_sha }, "length": t_len, "version": targets_ver.get() } },
     });
-    let snap_json = sign_envelope(&snap_signed, &snapshot_signers, true, MAX_ROOT_BYTES)?;
+    let snap_json = sign_envelope(&snap_signed, &snapshot_signers, true, MAX_SNAPSHOT_BYTES)?;
 
     let s_len = u64::try_from(snap_json.len()).map_err(|_| SignError::FileTooLarge)?;
     let s_sha = Sha256Hex::digest_bytes(snap_json.as_bytes()).to_hex_string();
@@ -242,7 +251,7 @@ pub fn build_and_sign_freshness(
         "_type": "timestamp", "expires": expires, "spec_version": TUF_SPEC_VERSION, "version": ts_ver.get(),
         "meta": { "snapshot.json": { "hashes": { "sha256": s_sha }, "length": s_len, "version": snap_ver.get() } },
     });
-    let ts_json = sign_envelope(&ts_signed, &timestamp_signers, true, MAX_ROOT_BYTES)?;
+    let ts_json = sign_envelope(&ts_signed, &timestamp_signers, true, MAX_TIMESTAMP_BYTES)?;
 
     let _ = verify_metadata(&VerifyMetadataInput {
         now_utc,
@@ -293,26 +302,21 @@ fn parse_signed_targets_obj(raw: &str) -> Result<Map<String, Value>, SignError> 
         .ok_or(SignError::InvalidArgument("missing signed object"))
 }
 
-fn load_existing_targets(raw: &str, channel: Channel) -> Result<Map<String, Value>, SignError> {
+fn load_existing_targets(
+    root_json: &str,
+    raw: &str,
+    channel: Channel,
+) -> Result<Map<String, Value>, SignError> {
+    let (_, existing_channel) = verify_targets_against_root_ignoring_expiry(root_json, raw)?;
+    if existing_channel != channel {
+        return Err(SignError::SelfVerifyFailed(VerifyError::ChannelMismatch));
+    }
     let signed = parse_signed_targets_obj(raw)?;
-    let targets = signed
+    signed
         .get("targets")
         .and_then(Value::as_object)
-        .ok_or(SignError::InvalidArgument("missing signed.targets"))?
-        .clone();
-    for entry in targets.values() {
-        let ch = entry
-            .get("custom")
-            .and_then(|c| c.get("channel"))
-            .and_then(Value::as_str)
-            .ok_or(SignError::InvalidArgument("missing target channel"))?;
-        if Channel::parse(ch)? != channel {
-            return Err(SignError::InvalidArgument(
-                "existing targets channel mismatch",
-            ));
-        }
-    }
-    Ok(targets)
+        .cloned()
+        .ok_or(SignError::InvalidArgument("missing signed.targets"))
 }
 
 fn extract_targets_summary(

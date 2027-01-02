@@ -144,7 +144,9 @@ pub fn generate_keypair(scheme: SigningScheme) -> Result<GeneratedKeypair, SignE
         SigningScheme::SlhDsaShake256s => {
             let mut ent = Zeroizing::new([0_u8; 96]);
             getrandom::fill(ent.as_mut()).map_err(|_| SignError::RngFailed)?;
-            let sk = slh_dsa::SigningKey::<Shake256s>::new(&mut PreFilledRng::new(ent));
+            let mut rng = PreFilledRng::new(ent);
+            let sk = slh_dsa::SigningKey::<Shake256s>::new(&mut rng);
+            rng.check_consumed()?;
             (encode_pkcs8(&sk)?, spki_and_keyid(scheme, sk.as_ref())?)
         }
     };
@@ -220,11 +222,23 @@ pub fn decode_private_key_pem(
 struct PreFilledRng {
     bytes: Zeroizing<[u8; 96]>,
     offset: usize,
+    exhausted: bool,
 }
 
 impl PreFilledRng {
     const fn new(bytes: Zeroizing<[u8; 96]>) -> Self {
-        Self { bytes, offset: 0 }
+        Self {
+            bytes,
+            offset: 0,
+            exhausted: false,
+        }
+    }
+
+    const fn check_consumed(&self) -> Result<(), SignError> {
+        if self.exhausted || self.offset != 96 {
+            return Err(SignError::RngFailed);
+        }
+        Ok(())
     }
 }
 
@@ -249,6 +263,8 @@ impl TryRng for PreFilledRng {
         {
             dst.copy_from_slice(src);
             self.offset = end;
+        } else {
+            self.exhausted = true;
         }
         Ok(())
     }
@@ -261,7 +277,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn prefilled_rng_reads_bytes_and_words() {
+    fn prefilled_rng_reads_bytes_and_fails_closed_on_underuse_or_exhaustion() {
         let mut buf = [0_u8; 96];
         for (i, b) in buf.iter_mut().enumerate() {
             *b = u8::try_from(i).unwrap_or(0);
@@ -275,5 +291,28 @@ mod tests {
         let mut out = [0_u8; 4];
         assert_eq!(rng.try_fill_bytes(&mut out), Ok(()));
         assert_eq!(out, [12, 13, 14, 15]);
+        // Partial consumption (< 96 bytes) must fail closed.
+        assert!(!rng.exhausted);
+        assert!(matches!(rng.check_consumed(), Err(SignError::RngFailed)));
+
+        // Exact 96-byte consumption succeeds.
+        let mut rest = [0_u8; 80];
+        assert_eq!(rng.try_fill_bytes(&mut rest), Ok(()));
+        assert_eq!(rng.offset, 96);
+        assert!(!rng.exhausted);
+        assert!(rng.check_consumed().is_ok());
+
+        // Requesting > 96 bytes sets exhausted = true and fails closed even though offset == 96.
+        let mut extra = [0_u8; 1];
+        assert_eq!(rng.try_fill_bytes(&mut extra), Ok(()));
+        assert!(rng.exhausted);
+        assert!(matches!(rng.check_consumed(), Err(SignError::RngFailed)));
+
+        // Single over-sized request (> 96 bytes from offset 0) also sets exhausted = true.
+        let mut rng2 = PreFilledRng::new(Zeroizing::new(buf));
+        let mut too_big = [0_u8; 97];
+        assert_eq!(rng2.try_fill_bytes(&mut too_big), Ok(()));
+        assert!(rng2.exhausted);
+        assert!(matches!(rng2.check_consumed(), Err(SignError::RngFailed)));
     }
 }

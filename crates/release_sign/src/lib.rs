@@ -109,6 +109,38 @@ mod fast_tests {
         let (len, sha) = hash_artifact_file(&exact).unwrap();
         assert_eq!((len, sha), (4, Sha256Hex::digest_bytes(b"abcd")));
 
+        // L4: pre-allocated private key reader accepts exact MAX_PEM_BYTES, rejects MAX_PEM_BYTES+1 and invalid UTF-8.
+        let priv_ok = d.join("max.priv");
+        let priv_over = d.join("over.priv");
+        let priv_bad_utf8 = d.join("badutf8.priv");
+        write_file_secure(
+            &priv_ok,
+            &vec![b'a'; MAX_PEM_BYTES],
+            FileMode::Private0600,
+            false,
+        )
+        .unwrap();
+        write_file_secure(
+            &priv_over,
+            &vec![b'a'; MAX_PEM_BYTES + 1],
+            FileMode::Private0600,
+            false,
+        )
+        .unwrap();
+        write_file_secure(&priv_bad_utf8, &[0xff, 0xfe], FileMode::Private0600, false).unwrap();
+        assert_eq!(
+            read_private_key_file(&priv_ok).unwrap().len(),
+            MAX_PEM_BYTES
+        );
+        assert!(matches!(
+            read_private_key_file(&priv_over),
+            Err(SignError::FileTooLarge)
+        ));
+        assert!(matches!(
+            read_private_key_file(&priv_bad_utf8),
+            Err(SignError::InvalidUtf8)
+        ));
+
         let (ok_e, big_e) = ("a".repeat(MAX_PEM_BYTES), "a".repeat(MAX_PEM_BYTES + 1));
         assert!(read_private_key_with_env(KeySource::Env("K"), |_| Some(ok_e.clone())).is_ok());
         let over = read_private_key_with_env(KeySource::Env("K"), |_| Some(big_e.clone()));
@@ -136,8 +168,46 @@ mod fast_tests {
     }
 
     #[test]
-    fn tuf_schema_validation_and_cli_keygen_fast_checks() {
-        let d = tmp("tuf");
+    fn cli_keygen_and_colliding_output_paths() {
+        let d = tmp("collide");
+        let same_k = d.join("collide.key");
+        inv(run_from_args_with_env(
+            [
+                "keepasswm-release-sign",
+                "keygen",
+                "--scheme",
+                "ml-dsa-87",
+                "--private-out",
+                same_k.to_str().unwrap(),
+                "--public-out",
+                same_k.to_str().unwrap(),
+            ],
+            &|_| None,
+        ));
+        assert!(!same_k.exists());
+
+        let same_f = d.join("collide.json");
+        inv(run_from_args_with_env(
+            [
+                "keepasswm-release-sign",
+                "sign-freshness",
+                "--root",
+                same_f.to_str().unwrap(),
+                "--targets",
+                same_f.to_str().unwrap(),
+                "--snapshot-version",
+                "1",
+                "--timestamp-version",
+                "1",
+                "--snapshot-out",
+                same_f.to_str().unwrap(),
+                "--timestamp-out",
+                same_f.to_str().unwrap(),
+            ],
+            &|_| None,
+        ));
+        assert!(!same_f.exists());
+
         let (bpriv, bpub) = (d.join("b.priv"), d.join("b.pub"));
         let args = [
             "keepasswm-release-sign",
@@ -158,7 +228,11 @@ mod fast_tests {
             ["keepasswm-release-sign", "sign-root"],
             &|_| None,
         ));
+        let _ = fs::remove_dir_all(&d);
+    }
 
+    #[test]
+    fn tuf_schema_validation_fast_checks() {
         let mk = || {
             let (m, s) = (
                 generate_keypair(ML).unwrap(),
@@ -177,6 +251,29 @@ mod fast_tests {
             TufVersion::new(1).unwrap(),
             TufVersion::new(2).unwrap(),
         );
+        // L2: RolePublicKeys with wrong scheme in either slot MUST fail with InvalidKeyFormat.
+        for bad_pair in [
+            RolePublicKeys {
+                mldsa: tp.slhdsa.clone(),
+                slhdsa: rp.slhdsa.clone(),
+            },
+            RolePublicKeys {
+                mldsa: rp.mldsa.clone(),
+                slhdsa: tp.mldsa.clone(),
+            },
+        ] {
+            let bad_roles = [
+                ("root", bad_pair),
+                ("targets", tp.clone()),
+                ("snapshot", sp.clone()),
+                ("timestamp", tsp.clone()),
+            ];
+            assert!(matches!(
+                build_and_sign_root(v1, now, EXP, None, &bad_roles, &[&rm]),
+                Err(SignError::InvalidKeyFormat(_))
+            ));
+        }
+
         let dup = [
             ("root", rp.clone()),
             ("targets", rp.clone()),
@@ -213,7 +310,10 @@ mod fast_tests {
         bad.target_path = "preview/keepasswm-desktop/1.0.0/app.bin".to_owned();
         sv(st(None, &bad, [&tm, &rm]), VerifyError::ChannelMismatch);
         bad.channel = Channel::Preview;
-        inv(st(Some(ex_t), &bad, [&tm, &rm]));
+        sv(
+            st(Some(ex_t), &bad, [&tm, &rm]),
+            VerifyError::InvalidMetadataEnvelope,
+        );
         bad.channel = Channel::Stable;
         bad.target_path = "stable/keepasswm-desktop/../app.bin".to_owned();
         sv(st(None, &bad, [&tm, &rm]), VerifyError::InvalidTargetPath);
@@ -231,6 +331,5 @@ mod fast_tests {
         inv(st(None, &spec, [&tm, &rm]));
         spec.android_package_id = None;
         inv(st(None, &spec, [&tm, &tm]));
-        let _ = fs::remove_dir_all(&d);
     }
 }

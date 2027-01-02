@@ -303,12 +303,35 @@ impl DualKeyArgs {
     }
 }
 
+fn canonical_parent(path: &Path) -> std::io::Result<PathBuf> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::canonicalize(parent)
+}
+
+fn reject_colliding_paths(a: &Path, b: &Path) -> Result<(), SignError> {
+    if a == b {
+        return Err(SignError::InvalidArgument("output paths must be distinct"));
+    }
+    if let (Some(a_name), Some(b_name)) = (a.file_name(), b.file_name())
+        && a_name == b_name
+        && let (Ok(a_dir), Ok(b_dir)) = (canonical_parent(a), canonical_parent(b))
+        && a_dir == b_dir
+    {
+        return Err(SignError::InvalidArgument("output paths must be distinct"));
+    }
+    Ok(())
+}
+
 fn write_pub(path: &Path, raw: &str) -> Result<String, SignError> {
     write_file_secure(path, raw.as_bytes(), FileMode::Public0644, true)?;
     Ok(Sha256Hex::digest_bytes(raw.as_bytes()).to_hex_string())
 }
 
 fn run_keygen(a: &KeygenArgs) -> Result<String, SignError> {
+    reject_colliding_paths(&a.private_out, &a.public_out)?;
     let scheme = match a.scheme {
         CliScheme::MlDsa87 => SigningScheme::MlDsa87,
         CliScheme::SlhDsaShake256s => SigningScheme::SlhDsaShake256s,
@@ -414,6 +437,7 @@ fn run_sign_freshness<F: Fn(&str) -> Option<String>>(
     env: &F,
 ) -> Result<String, SignError> {
     use SigningScheme::{MlDsa87 as ML, SlhDsaShake256s as SLH};
+    reject_colliding_paths(&a.snapshot_out, &a.timestamp_out)?;
     let sv = TufVersion::new(a.snapshot_version)?;
     let tv = TufVersion::new(a.timestamp_version)?;
     let now = resolve_now(a.time.now.as_deref())?;
@@ -437,4 +461,43 @@ fn run_sign_freshness<F: Fn(&str) -> Option<String>>(
         write_pub(&a.timestamp_out, &t_raw)?,
     );
     Ok(json!({ "snapshot_version": sv.get(), "timestamp_version": tv.get(), "expires": exp, "snapshot_sha256": s_sha, "timestamp_sha256": t_sha, "snapshot_out": a.snapshot_out.to_string_lossy(), "timestamp_out": a.timestamp_out.to_string_lossy() }).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reject_colliding_paths_catches_direct_and_canonical_aliases() {
+        let mut n = [0_u8; 8];
+        getrandom::fill(&mut n).unwrap();
+        let d =
+            std::env::temp_dir().join(format!("kpwm-paths-{}", base16ct::lower::encode_string(&n)));
+        let sub = d.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+
+        // Direct equality (even with nonexistent parent) is rejected.
+        let missing = d.join("no-such-dir/same.out");
+        assert!(matches!(
+            reject_colliding_paths(&missing, &missing),
+            Err(SignError::InvalidArgument(_))
+        ));
+
+        // Lexical alias resolving to the same parent + filename is rejected.
+        let direct = d.join("same.out");
+        let aliased = sub.join("../same.out");
+        assert_ne!(direct, aliased);
+        assert!(matches!(
+            reject_colliding_paths(&direct, &aliased),
+            Err(SignError::InvalidArgument(_))
+        ));
+
+        // Distinct filenames in same dir and same filename in distinct dirs are allowed.
+        assert!(reject_colliding_paths(&d.join("a.out"), &d.join("b.out")).is_ok());
+        assert!(reject_colliding_paths(&d.join("a.out"), &sub.join("a.out")).is_ok());
+
+        // Bare filename resolves parent to "." without error.
+        assert!(canonical_parent(Path::new("bare.out")).is_ok());
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

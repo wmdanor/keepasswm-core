@@ -45,7 +45,7 @@ pub use crate::types::{
 };
 pub use crate::verifier::{
     verify_artifact_bytes, verify_artifact_digest, verify_metadata, verify_root_chain,
-    verify_root_transition, verify_targets_standalone,
+    verify_root_transition, verify_targets_against_root_ignoring_expiry, verify_targets_standalone,
 };
 
 mod types;

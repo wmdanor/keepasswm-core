@@ -71,14 +71,33 @@ pub fn read_private_key_with_env<F: Fn(&str) -> Option<String>>(
     }
 }
 
-/// Read a PKCS#8 private key PEM file into a zeroizing string, rejecting symlinks and open perms.
+/// Read a PKCS#8 private key PEM file into a pre-allocated zeroizing buffer, rejecting symlinks
+/// and open perms without reallocating secret bytes on the heap.
 ///
 /// # Errors
 /// Returns [`SignError::SymlinkNotAllowed`], [`SignError::InsecureKeyPermissions`],
 /// [`SignError::FileTooLarge`], [`SignError::InvalidUtf8`], or [`SignError::Io`].
 pub fn read_private_key_file(path: &Path) -> Result<Zeroizing<String>, SignError> {
-    let file = open_regular_file(path, "private key", true)?;
-    let mut bytes = Zeroizing::new(read_bounded_bytes(file, MAX_PEM_BYTES)?);
+    let mut file = open_regular_file(path, "private key", true)?;
+    let cap = MAX_PEM_BYTES
+        .checked_add(1)
+        .ok_or(SignError::FileTooLarge)?;
+    let mut bytes = Zeroizing::new(vec![0_u8; cap]);
+    let mut len = 0_usize;
+    loop {
+        let dst = bytes.get_mut(len..).ok_or(SignError::FileTooLarge)?;
+        let n = file
+            .read(dst)
+            .map_err(|e| SignError::io("read private key", &e))?;
+        if n == 0 {
+            break;
+        }
+        len = len.checked_add(n).ok_or(SignError::FileTooLarge)?;
+        if len > MAX_PEM_BYTES {
+            return Err(SignError::FileTooLarge);
+        }
+    }
+    bytes.truncate(len);
     match String::from_utf8(std::mem::take(&mut *bytes)) {
         Ok(text) => Ok(Zeroizing::new(text)),
         Err(err) => {
