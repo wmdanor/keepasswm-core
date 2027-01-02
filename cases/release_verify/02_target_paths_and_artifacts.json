@@ -1,0 +1,158 @@
+{
+  "artifact_vectors": [
+    {
+      "actual_length": 48123456,
+      "actual_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "expected_error": null,
+      "expected_length": 48123456,
+      "expected_ok": true,
+      "expected_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "id": "valid_exact_length_and_sha256"
+    },
+    {
+      "actual_length": 48123455,
+      "actual_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "expected_error": "artifact_length_mismatch",
+      "expected_length": 48123456,
+      "expected_ok": false,
+      "expected_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "id": "reject_short_artifact"
+    },
+    {
+      "actual_length": 48123457,
+      "actual_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "expected_error": "artifact_length_mismatch",
+      "expected_length": 48123456,
+      "expected_ok": false,
+      "expected_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "id": "reject_oversized_artifact"
+    },
+    {
+      "actual_length": 48123456,
+      "actual_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "expected_error": "artifact_digest_mismatch",
+      "expected_length": 48123456,
+      "expected_ok": false,
+      "expected_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "id": "reject_digest_mismatch"
+    }
+  ],
+  "description": "Strict POSIX target path validation (traversal, control chars, channel binding) and constant-time artifact integrity vectors.",
+  "id": "02_target_paths_and_artifacts",
+  "kind": "target_paths_and_artifacts",
+  "rules": 1,
+  "target_path_vectors": [
+    {
+      "channel": "stable",
+      "expected_error": null,
+      "expected_ok": true,
+      "id": "valid_stable_desktop_appimage",
+      "path": "stable/keepasswm-desktop/2.8.0-wm.12/KeePassWM-2.8.0-wm.12+x86_64.AppImage",
+      "repo": "keepasswm-desktop"
+    },
+    {
+      "channel": "preview",
+      "expected_error": null,
+      "expected_ok": true,
+      "id": "valid_preview_android_apk",
+      "path": "preview/keepasswm-android/pr-142/KeePassWM-preview.apk",
+      "repo": "keepasswm-android"
+    },
+    {
+      "channel": "stable",
+      "expected_error": "invalid_target_path",
+      "expected_ok": false,
+      "id": "reject_parent_traversal",
+      "path": "stable/keepasswm-desktop/../evil.AppImage",
+      "repo": "keepasswm-desktop"
+    },
+    {
+      "channel": "stable",
+      "expected_error": "invalid_target_path",
+      "expected_ok": false,
+      "id": "reject_dot_segment",
+      "path": "stable/keepasswm-desktop/./evil.AppImage",
+      "repo": "keepasswm-desktop"
+    },
+    {
+      "channel": "stable",
+      "expected_error": "invalid_target_path",
+      "expected_ok": false,
+      "id": "reject_leading_slash",
+      "path": "/stable/keepasswm-desktop/2.8.0/app.AppImage",
+      "repo": "keepasswm-desktop"
+    },
+    {
+      "channel": "stable",
+      "expected_error": "invalid_target_path",
+      "expected_ok": false,
+      "id": "reject_trailing_slash",
+      "path": "stable/keepasswm-desktop/2.8.0/app.AppImage/",
+      "repo": "keepasswm-desktop"
+    },
+    {
+      "channel": "stable",
+      "expected_error": "invalid_target_path",
+      "expected_ok": false,
+      "id": "reject_empty_segment",
+      "path": "stable/keepasswm-desktop//2.8.0/app.AppImage",
+      "repo": "keepasswm-desktop"
+    },
+    {
+      "channel": "stable",
+      "expected_error": "invalid_target_path",
+      "expected_ok": false,
+      "id": "reject_backslash",
+      "path": "stable/keepasswm-desktop/2.8.0/a\\b.AppImage",
+      "repo": "keepasswm-desktop"
+    },
+    {
+      "channel": "stable",
+      "expected_error": "invalid_target_path",
+      "expected_ok": false,
+      "id": "reject_colon",
+      "path": "stable/keepasswm-desktop/2.8.0/C:app.AppImage",
+      "repo": "keepasswm-desktop"
+    },
+    {
+      "channel": "stable",
+      "expected_error": "invalid_target_path",
+      "expected_ok": false,
+      "id": "reject_nul_and_control",
+      "path": "stable/keepasswm-desktop/2.8.0/app\u0000.AppImage",
+      "repo": "keepasswm-desktop"
+    },
+    {
+      "channel": "stable",
+      "expected_error": "channel_mismatch",
+      "expected_ok": false,
+      "id": "reject_channel_prefix_mismatch",
+      "path": "preview/keepasswm-desktop/2.8.0-wm.12/app.AppImage",
+      "repo": "keepasswm-desktop"
+    },
+    {
+      "channel": "stable",
+      "expected_error": "target_metadata_mismatch",
+      "expected_ok": false,
+      "id": "reject_repo_segment_mismatch",
+      "path": "stable/keepasswm-android/2.8.0-wm.12/app.apk",
+      "repo": "keepasswm-desktop"
+    },
+    {
+      "channel": "stable",
+      "expected_error": "invalid_target_path",
+      "expected_ok": false,
+      "id": "reject_too_few_segments",
+      "path": "stable/keepasswm-desktop/app.AppImage",
+      "repo": "keepasswm-desktop"
+    },
+    {
+      "channel": "stable",
+      "expected_error": "invalid_target_path",
+      "expected_ok": false,
+      "id": "reject_extra_path_segment",
+      "path": "stable/keepasswm-desktop/2.8.0-wm.12/nested/app.AppImage",
+      "repo": "keepasswm-desktop"
+    }
+  ]
+}

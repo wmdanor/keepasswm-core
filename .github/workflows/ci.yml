@@ -129,7 +129,7 @@ jobs:
   mutants:
     name: Mutation Testing (cargo-mutants)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       CARGO_MUTANTS_VERSION: "27.1.0"
       CARGO_MUTANTS_SHA256: "dfe6dc37d0342c891d2829b5a695aa57c2d0edecef7e7d0399a30cc6e206411e"
@@ -165,6 +165,10 @@ jobs:
 
       - name: Run cargo-mutants
         env:
+          # Swatinem/rust-cache exports CARGO_INCREMENTAL=0 to keep the cached ./target small.
+          # Re-enable incremental builds strictly inside cargo-mutants' discarded scratch dir so
+          # mutating one function does not re-optimize every monomorphized PQ module from scratch.
+          CARGO_INCREMENTAL: "1"
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
         run: |

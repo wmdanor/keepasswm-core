@@ -1,6 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/ffi", "crates/merge", "crates/sync_protocol"]
+members = [
+    "crates/ffi",
+    "crates/merge",
+    "crates/release_verify",
+    "crates/sync_protocol",
+]
 
 [workspace.package]
 edition = "2024"
@@ -10,11 +15,19 @@ repository = "https://github.com/wmdanor/keepasswm-core"
 publish = false
 
 [workspace.dependencies]
+base16ct = { version = "1.0.0", default-features = false, features = ["alloc"] }
 base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
+ctutils = { version = "0.4.9", default-features = false }
+ml-dsa = { version = "0.1.3", default-features = false, features = ["alloc", "pkcs8"] }
+pkcs8 = { version = "0.11.0", default-features = false, features = ["pem"] }
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 prost = { version = "0.14.6", default-features = false, features = ["std", "derive"] }
+semver = { version = "1.0.28", default-features = false }
 serde = { version = "1.0.230", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+sha2 = { version = "0.11.3", default-features = false }
+slh-dsa = { version = "0.2.0", default-features = false, features = ["alloc"] }
+time = { version = "0.3.55", default-features = false, features = ["parsing"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
@@ -34,6 +47,14 @@ undocumented_unsafe_blocks = "deny"
 
 [profile.dev]
 debug = "line-tables-only"
+
+# Pure-Rust generic FIPS 204/205 verifiers (ml-dsa, slh-dsa) monomorphize into workspace crates;
+# opt-level = 2 in test builds keeps full debug assertions and overflow checks while running
+# dual-family PQ verification ~200x faster in `cargo test` and `cargo mutants`.
+[profile.test]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
 
 [profile.release]
 overflow-checks = true
