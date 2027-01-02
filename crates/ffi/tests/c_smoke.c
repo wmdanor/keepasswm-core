@@ -44,7 +44,8 @@ int main(void) {
         !assert_contains(out_ptr, out_len, "\"sync.validate_kdbx_header\"") ||
         !assert_contains(out_ptr, out_len, "\"release_verify.verify_metadata\"") ||
         !assert_contains(out_ptr, out_len, "\"release_verify.verify_root_chain\"") ||
-        !assert_contains(out_ptr, out_len, "\"release_verify.verify_artifact\"")) {
+        !assert_contains(out_ptr, out_len, "\"release_verify.verify_artifact\"") ||
+        !assert_contains(out_ptr, out_len, "\"release_verify.pinned_anchor\"")) {
         fprintf(stderr, "kpwm_core_version missing expected operations\n");
         (void)kpwm_core_free(out_ptr, out_len);
         return 1;
@@ -388,6 +389,54 @@ int main(void) {
         return 1;
     }
     (void)kpwm_core_free(out_ptr, out_len);
+
+    /* 15. release_verify.pinned_anchor (stable, preview, and invalid channel) */
+    const char *rv_anchor_stable =
+        "{\"op\":\"release_verify.pinned_anchor\",\"rules\":1,\"input\":{\"channel\":\"stable\"}}";
+    out_ptr = NULL;
+    out_len = 0;
+    status = kpwm_core_call(
+        (const uint8_t *)rv_anchor_stable, strlen(rv_anchor_stable), &out_ptr, &out_len);
+    if (status != KPWM_STATUS_OK || !assert_contains(out_ptr, out_len, "\"channel\":\"stable\"") ||
+        !assert_contains(
+            out_ptr,
+            out_len,
+            "\"genesis_sha256\":\"95a2dc25e69f0c3627c9714ff7a654042e66ec5fa25c68b3f8791e32a1ca8696\"") ||
+        !assert_contains(out_ptr, out_len, "\"root_json\":\"")) {
+        fprintf(stderr, "release_verify.pinned_anchor stable check failed\n");
+        (void)kpwm_core_free(out_ptr, out_len);
+        return 1;
+    }
+    (void)kpwm_core_free(out_ptr, out_len);
+
+    const char *rv_anchor_preview =
+        "{\"op\":\"release_verify.pinned_anchor\",\"rules\":1,\"input\":{\"channel\":\"preview\"}}";
+    out_ptr = NULL;
+    out_len = 0;
+    status = kpwm_core_call(
+        (const uint8_t *)rv_anchor_preview, strlen(rv_anchor_preview), &out_ptr, &out_len);
+    if (status != KPWM_STATUS_OK || !assert_contains(out_ptr, out_len, "\"channel\":\"preview\"") ||
+        !assert_contains(
+            out_ptr,
+            out_len,
+            "\"genesis_sha256\":\"cd0397d7c59b32cab1ba32600bf0a02b5bad2f5f0656bbf29010f6a57395c1e3\"") ||
+        !assert_contains(out_ptr, out_len, "\"root_json\":\"")) {
+        fprintf(stderr, "release_verify.pinned_anchor preview check failed\n");
+        (void)kpwm_core_free(out_ptr, out_len);
+        return 1;
+    }
+    (void)kpwm_core_free(out_ptr, out_len);
+
+    const char *rv_anchor_bad =
+        "{\"op\":\"release_verify.pinned_anchor\",\"rules\":1,\"input\":{\"channel\":\"nightly\"}}";
+    out_ptr = NULL;
+    out_len = 123;
+    status = kpwm_core_call(
+        (const uint8_t *)rv_anchor_bad, strlen(rv_anchor_bad), &out_ptr, &out_len);
+    if (status != KPWM_STATUS_BAD_INPUT || out_ptr != NULL || out_len != 0) {
+        fprintf(stderr, "release_verify.pinned_anchor bad channel check failed: status=%d\n", status);
+        return 1;
+    }
 
     printf("C/C++ FFI smoke test passed.\n");
     return 0;

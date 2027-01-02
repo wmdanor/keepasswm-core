@@ -223,7 +223,7 @@ mod tests {
         assert_eq!(parsed["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(parsed["abi"], 1);
         let ops = parsed["operations"].as_array().unwrap();
-        assert_eq!(ops.len(), 11);
+        assert_eq!(ops.len(), 12);
         let expected_ops = [
             "core.ping",
             "merge.plan",
@@ -236,6 +236,7 @@ mod tests {
             "release_verify.verify_metadata",
             "release_verify.verify_root_chain",
             "release_verify.verify_artifact",
+            "release_verify.pinned_anchor",
         ];
         for (idx, op) in expected_ops.iter().enumerate() {
             assert_eq!(ops[idx]["op"], *op);
@@ -258,17 +259,20 @@ mod tests {
         assert_eq!(status, KPWM_STATUS_BAD_INPUT);
         assert!(out_ptr.is_null());
 
-        let mut buf = [0_u8; 32];
+        let mut buf = [0_usize; 4];
+        let base = (&raw mut buf).cast::<u8>();
         #[allow(
             clippy::cast_ptr_alignment,
             reason = "intentionally creating misaligned pointers to verify FFI rejection"
         )]
-        let misaligned_ptr = buf.as_mut_ptr().wrapping_add(1).cast::<*mut u8>();
+        let misaligned_ptr = base.wrapping_add(1).cast::<*mut u8>();
         #[allow(
             clippy::cast_ptr_alignment,
             reason = "intentionally creating misaligned pointers to verify FFI rejection"
         )]
-        let misaligned_len = buf.as_mut_ptr().wrapping_add(1).cast::<usize>();
+        let misaligned_len = base.wrapping_add(1).cast::<usize>();
+        assert!(!misaligned_ptr.is_aligned());
+        assert!(!misaligned_len.is_aligned());
         let mut valid_len: usize = 7;
         let mut valid_ptr: *mut u8 = ptr::dangling_mut();
 
@@ -1261,6 +1265,7 @@ mod tests {
             "release_verify.verify_metadata",
             "release_verify.verify_root_chain",
             "release_verify.verify_artifact",
+            "release_verify.pinned_anchor",
         ] {
             for bad_rules in [0_u32, 2_u32] {
                 let req =
@@ -1487,6 +1492,56 @@ mod tests {
         for bad in [
             positional_cached_state.as_str(),
             positional_expected_target.as_str(),
+        ] {
+            let (status, resp) = call_json(bad);
+            assert_eq!(status, KPWM_STATUS_BAD_INPUT, "case failed: {bad}");
+            assert!(resp.is_none());
+        }
+    }
+
+    #[test]
+    fn release_verify_pinned_anchor_ffi_checks_pass() {
+        use keepasswm_core_release_verify::{
+            PREVIEW_GENESIS_ROOT_JSON, PREVIEW_GENESIS_ROOT_SHA256, STABLE_GENESIS_ROOT_JSON,
+            STABLE_GENESIS_ROOT_SHA256,
+        };
+
+        for (channel, expected_sha, expected_json) in [
+            (
+                "stable",
+                STABLE_GENESIS_ROOT_SHA256,
+                STABLE_GENESIS_ROOT_JSON,
+            ),
+            (
+                "preview",
+                PREVIEW_GENESIS_ROOT_SHA256,
+                PREVIEW_GENESIS_ROOT_JSON,
+            ),
+        ] {
+            let req = serde_json::json!({
+                "op": "release_verify.pinned_anchor",
+                "rules": 1,
+                "input": { "channel": channel }
+            })
+            .to_string();
+            let (status, resp) = call_json(&req);
+            assert_eq!(status, KPWM_STATUS_OK);
+            let resp = resp.unwrap();
+            assert_eq!(resp["op"], "release_verify.pinned_anchor");
+            assert_eq!(resp["rules"], 1);
+            assert_eq!(resp["output"]["channel"], channel);
+            assert_eq!(resp["output"]["genesis_sha256"], expected_sha);
+            assert_eq!(resp["output"]["root_json"], expected_json);
+        }
+
+        for bad in [
+            r#"{"op":"release_verify.pinned_anchor","rules":1,"input":{"channel":"nightly"}}"#,
+            r#"{"op":"release_verify.pinned_anchor","rules":1,"input":{"channel":""}}"#,
+            r#"{"op":"release_verify.pinned_anchor","rules":1,"input":{"channel":"STABLE"}}"#,
+            r#"{"op":"release_verify.pinned_anchor","rules":1,"input":{"channel":"stable","extra":1}}"#,
+            r#"{"op":"release_verify.pinned_anchor","rules":1,"input":["stable"]}"#,
+            r#"{"op":"release_verify.pinned_anchor","rules":1,"input":{}}"#,
+            r#"{"op":"release_verify.pinned_anchor","rules":1,"input":{"channel":1}}"#,
         ] {
             let (status, resp) = call_json(bad);
             assert_eq!(status, KPWM_STATUS_BAD_INPUT, "case failed: {bad}");

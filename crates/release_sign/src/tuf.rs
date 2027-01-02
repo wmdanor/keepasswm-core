@@ -359,13 +359,20 @@ fn validate_existing_targets_merge(
             .get("custom")
             .and_then(Value::as_object)
             .ok_or(SignError::InvalidArgument("existing target missing custom"))?;
-        let same_line = custom.get("repo").and_then(Value::as_str) == Some(spec.repo.as_str())
+        let same_base_line = custom.get("repo").and_then(Value::as_str) == Some(spec.repo.as_str())
             && custom.get("platform").and_then(Value::as_str) == Some(spec.platform.as_str())
             && custom.get("artifact_kind").and_then(Value::as_str)
-                == Some(spec.artifact_kind.as_str())
-            && custom.get("android_package_id").and_then(Value::as_str)
-                == spec.android_package_id.as_deref();
-        if !same_line {
+                == Some(spec.artifact_kind.as_str());
+        if !same_base_line {
+            continue;
+        }
+        let ex_android_pkg = custom.get("android_package_id").and_then(Value::as_str);
+        if ex_android_pkg.is_some() != spec.android_package_id.is_some() {
+            return Err(SignError::InvalidArgument(
+                "cannot mix android and non-android targets in the same product line",
+            ));
+        }
+        if ex_android_pkg != spec.android_package_id.as_deref() {
             continue;
         }
         let ex_build = custom
@@ -734,5 +741,59 @@ mod tests {
             bytes: b"net2",
         };
         assert!(check_merge(v5, v6, &existing, &ok).is_ok());
+    }
+
+    #[test]
+    fn existing_targets_merge_rejects_mixed_android_and_non_android_lines() {
+        let (v5, v6) = (TufVersion::new(5).unwrap(), TufVersion::new(6).unwrap());
+        let desk_p1 = "stable/keepasswm-desktop/2.0.0/app.AppImage";
+        let (_, base_entry, _) = mk_spec(&desk_target(desk_p1, "2.0.0", 42, b"v1-bytes"));
+        let apk_net = "stable/keepasswm-android/1.17.0-wm.12/net.apk";
+        let (_, net_entry, _) = mk_spec(&TestTarget {
+            path: apk_net,
+            repo: "keepasswm-android",
+            platform: "android-arm64",
+            kind: "apk",
+            ver: "1.17.0-wm.12",
+            build: 42,
+            android: Some(("io.github.wmdanor.keepasswm", 117_012)),
+            bytes: b"net",
+        });
+        let existing = Map::from_iter([
+            (desk_p1.to_owned(), base_entry),
+            (apk_net.to_owned(), net_entry),
+        ]);
+
+        // L5: omitting Android fields on an existing Android product line must fail closed.
+        let android_missing_fields = TestTarget {
+            path: "stable/keepasswm-android/1.17.0-wm.13/net.apk",
+            repo: "keepasswm-android",
+            platform: "android-arm64",
+            kind: "apk",
+            ver: "1.17.0-wm.13",
+            build: 43,
+            android: None,
+            bytes: b"net2",
+        };
+        assert!(matches!(
+            check_merge(v5, v6, &existing, &android_missing_fields),
+            Err(SignError::InvalidArgument(_))
+        ));
+
+        // L5: adding Android fields onto an existing non-Android product line must fail closed.
+        let desktop_adding_android = TestTarget {
+            path: "stable/keepasswm-desktop/3.0.0/app.AppImage",
+            repo: "keepasswm-desktop",
+            platform: "linux-x86_64",
+            kind: "appimage",
+            ver: "3.0.0",
+            build: 43,
+            android: Some(("io.github.wmdanor.keepasswm", 1)),
+            bytes: b"v2",
+        };
+        assert!(matches!(
+            check_merge(v5, v6, &existing, &desktop_adding_android),
+            Err(SignError::InvalidArgument(_))
+        ));
     }
 }

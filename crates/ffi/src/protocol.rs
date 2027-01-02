@@ -169,6 +169,10 @@ static SUPPORTED_OPERATIONS: &[OperationInfo] = &[
         op: crate::release_verify::RELEASE_VERIFY_ARTIFACT_OP,
         rules: &[crate::release_verify::RELEASE_VERIFY_RULES_VERSION],
     },
+    OperationInfo {
+        op: crate::release_verify::RELEASE_VERIFY_PINNED_ANCHOR_OP,
+        rules: &[crate::release_verify::RELEASE_VERIFY_RULES_VERSION],
+    },
 ];
 
 #[derive(Debug, Deserialize)]
@@ -255,6 +259,10 @@ pub fn dispatch_json(input_bytes: &[u8]) -> Result<Vec<u8>, Status> {
             crate::release_verify::RELEASE_VERIFY_ARTIFACT_OP,
             crate::release_verify::RELEASE_VERIFY_RULES_VERSION,
         ) => crate::release_verify::handle_verify_artifact(envelope.input.get()),
+        (
+            crate::release_verify::RELEASE_VERIFY_PINNED_ANCHOR_OP,
+            crate::release_verify::RELEASE_VERIFY_RULES_VERSION,
+        ) => crate::release_verify::handle_pinned_anchor(envelope.input.get()),
         _ => Err(Status::UnknownOp),
     }
 }

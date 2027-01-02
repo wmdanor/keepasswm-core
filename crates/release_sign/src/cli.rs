@@ -348,6 +348,26 @@ fn write_pub(path: &Path, raw: &str, overwrite: bool) -> Result<String, SignErro
     Ok(Sha256Hex::digest_bytes(raw.as_bytes()).to_hex_string())
 }
 
+fn write_pair_with<F>(
+    first_path: &Path,
+    first_bytes: &[u8],
+    first_mode: FileMode,
+    force: bool,
+    write_second: F,
+) -> Result<(), SignError>
+where
+    F: FnOnce() -> Result<(), SignError>,
+{
+    write_file_secure(first_path, first_bytes, first_mode, force)?;
+    if let Err(err) = write_second() {
+        if !force {
+            let _ = std::fs::remove_file(first_path);
+        }
+        return Err(err);
+    }
+    Ok(())
+}
+
 fn run_keygen(a: &KeygenArgs) -> Result<String, SignError> {
     reject_colliding_paths(&a.private_out, &a.public_out)?;
     precheck_output_path(&a.private_out, a.force)?;
@@ -358,13 +378,9 @@ fn run_keygen(a: &KeygenArgs) -> Result<String, SignError> {
     };
     let kp = generate_keypair(scheme)?;
     let (pv, pb) = (kp.private_pem.as_bytes(), kp.public_pem.as_bytes());
-    write_file_secure(&a.private_out, pv, FileMode::Private0600, a.force)?;
-    if let Err(err) = write_file_secure(&a.public_out, pb, FileMode::Public0644, a.force) {
-        if !a.force {
-            let _ = std::fs::remove_file(&a.private_out);
-        }
-        return Err(err);
-    }
+    write_pair_with(&a.private_out, pv, FileMode::Private0600, a.force, || {
+        write_file_secure(&a.public_out, pb, FileMode::Public0644, a.force)
+    })?;
     let kid = kp.keyid.as_sha256().to_hex_string();
     Ok(json!({ "keyid": kid, "keytype": scheme.keytype(), "scheme": scheme.scheme(), "public_pem_path": a.public_out.to_string_lossy() }).to_string())
 }
@@ -524,16 +540,22 @@ fn run_sign_freshness<F: Fn(&str) -> Option<String>>(
     )?;
     let (s_raw, t_raw) =
         build_and_sign_freshness(&root, &targets, (sv, tv), now, &exp, [&sm, &ss], [&tm, &ts])?;
-    let s_sha = write_pub(&a.snapshot_out, &s_raw, a.force)?;
-    let t_sha = match write_pub(&a.timestamp_out, &t_raw, a.force) {
-        Ok(sha) => sha,
-        Err(err) => {
-            if !a.force {
-                let _ = std::fs::remove_file(&a.snapshot_out);
-            }
-            return Err(err);
-        }
-    };
+    write_pair_with(
+        &a.snapshot_out,
+        s_raw.as_bytes(),
+        FileMode::Public0644,
+        a.force,
+        || {
+            write_file_secure(
+                &a.timestamp_out,
+                t_raw.as_bytes(),
+                FileMode::Public0644,
+                a.force,
+            )
+        },
+    )?;
+    let s_sha = Sha256Hex::digest_bytes(s_raw.as_bytes()).to_hex_string();
+    let t_sha = Sha256Hex::digest_bytes(t_raw.as_bytes()).to_hex_string();
     Ok(json!({ "snapshot_version": sv.get(), "timestamp_version": tv.get(), "expires": exp, "snapshot_sha256": s_sha, "timestamp_sha256": t_sha, "snapshot_out": a.snapshot_out.to_string_lossy(), "timestamp_out": a.timestamp_out.to_string_lossy() }).to_string())
 }
 
@@ -572,6 +594,45 @@ mod tests {
 
         // Bare filename resolves parent to "." without error.
         assert!(canonical_parent(Path::new("bare.out")).is_ok());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn write_pair_with_cleans_up_first_output_only_without_force() {
+        let mut n = [0_u8; 8];
+        getrandom::fill(&mut n).unwrap();
+        let d =
+            std::env::temp_dir().join(format!("kpwm-pair-{}", base16ct::lower::encode_string(&n)));
+        std::fs::create_dir_all(&d).unwrap();
+
+        // Without --force: second-write failure removes the newly created first output.
+        let clean = d.join("first-clean.out");
+        let err = write_pair_with(&clean, b"first", FileMode::Public0644, false, || {
+            Err(SignError::InvalidArgument("injected second write failure"))
+        })
+        .unwrap_err();
+        assert!(matches!(err, SignError::InvalidArgument(_)));
+        assert!(!clean.exists());
+
+        // With --force: second-write failure preserves the first output instead of deleting it.
+        let keep = d.join("first-keep.out");
+        let err = write_pair_with(&keep, b"first", FileMode::Public0644, true, || {
+            Err(SignError::InvalidArgument("injected second write failure"))
+        })
+        .unwrap_err();
+        assert!(matches!(err, SignError::InvalidArgument(_)));
+        assert_eq!(std::fs::read(&keep).unwrap(), b"first");
+
+        // When both succeed, first output remains intact.
+        let ok_first = d.join("first-ok.out");
+        let ok_second = d.join("second-ok.out");
+        write_pair_with(&ok_first, b"one", FileMode::Public0644, false, || {
+            write_file_secure(&ok_second, b"two", FileMode::Public0644, false)
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&ok_first).unwrap(), b"one");
+        assert_eq!(std::fs::read(&ok_second).unwrap(), b"two");
+
         let _ = std::fs::remove_dir_all(&d);
     }
 }

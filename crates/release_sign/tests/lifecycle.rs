@@ -871,16 +871,30 @@ fn sign_freshness_refuses_overwrite_without_force_blocks_collisions_and_cleans_u
         let ro_dir = d.join("ro-fresh");
         fs::create_dir_all(&ro_dir).unwrap();
         fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o555)).unwrap();
-        let (clean_snap, ro_ts) = (d.join("clean-snap.json"), ro_dir.join("ts.json"));
-        let cmd = format!(
-            "{f_base} --snapshot-out {} --timestamp-out {}",
-            s(&clean_snap),
-            s(&ro_ts)
-        );
-        assert!(run_cli(&cmd, &[]).is_err());
-        assert!(!clean_snap.exists());
-        assert!(run_cli(&format!("{cmd} --force"), &[]).is_err());
-        assert!(clean_snap.exists());
+        let probe = ro_dir.join(".write-probe");
+        let ro_enforced = match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)
+        {
+            Ok(_) => {
+                let _ = fs::remove_file(&probe);
+                false
+            }
+            Err(_) => true,
+        };
+        if ro_enforced {
+            let (clean_snap, ro_ts) = (d.join("clean-snap.json"), ro_dir.join("ts.json"));
+            let cmd = format!(
+                "{f_base} --snapshot-out {} --timestamp-out {}",
+                s(&clean_snap),
+                s(&ro_ts)
+            );
+            assert!(run_cli(&cmd, &[]).is_err());
+            assert!(!clean_snap.exists());
+            assert!(run_cli(&format!("{cmd} --force"), &[]).is_err());
+            assert!(clean_snap.exists());
+        }
         fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o755)).unwrap();
     }
     let _ = fs::remove_dir_all(&d);
