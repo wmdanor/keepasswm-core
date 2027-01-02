@@ -58,7 +58,7 @@ impl Status {
 /// Wrapper enforcing that `T` deserializes strictly from a JSON object (`{...}`),
 /// rejecting serde's default positional array (`[...]`) struct representation.
 #[derive(Debug)]
-struct JsonObject<T>(T);
+pub(crate) struct JsonObject<T>(pub(crate) T);
 
 impl<'de, T> Deserialize<'de> for JsonObject<T>
 where

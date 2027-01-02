@@ -1936,6 +1936,222 @@ def _validate_rv_tuf_pq_file(path: Path, data: dict[str, Any]) -> int:
     return len(chain_vecs) + len(meta_vecs)
 
 
+def _validate_rv_nist_acvp_and_interop_file(path: Path, data: dict[str, Any]) -> int:
+    _require_exact_keys(
+        data,
+        {
+            "id",
+            "description",
+            "rules",
+            "kind",
+            "nist_acvp_vectors",
+            "rfc_spki_vectors",
+            "independent_tap21_signature_vectors",
+            "independent_dual_family_root_vectors",
+        },
+        path.name,
+    )
+    acvp_vecs = data["nist_acvp_vectors"]
+    rfc_vecs = data["rfc_spki_vectors"]
+    tap21_vecs = data["independent_tap21_signature_vectors"]
+    root_vecs = data["independent_dual_family_root_vectors"]
+    for label, lst in (
+        ("nist_acvp_vectors", acvp_vecs),
+        ("rfc_spki_vectors", rfc_vecs),
+        ("independent_tap21_signature_vectors", tap21_vecs),
+        ("independent_dual_family_root_vectors", root_vecs),
+    ):
+        if not isinstance(lst, list) or not lst:
+            raise ValidationError(f"{path.name}: {label} must be non-empty list")
+
+    seen: set[str] = set()
+    acvp_coverage: set[tuple[str, bool, bool]] = set()
+    for i, vec in enumerate(acvp_vecs):
+        ctx = f"{path.name}:nist_acvp_vectors[{i}]"
+        if not isinstance(vec, dict):
+            raise ValidationError(f"{ctx}: must be object")
+        _require_exact_keys(
+            vec,
+            {
+                "id",
+                "source",
+                "release_tag",
+                "commit_sha",
+                "dataset",
+                "vs_id",
+                "tg_id",
+                "tc_id",
+                "algorithm",
+                "mode",
+                "pk_hex",
+                "message_hex",
+                "context_hex",
+                "signature_hex",
+                "expected_valid",
+            },
+            ctx,
+        )
+        vid = vec["id"]
+        if not isinstance(vid, str) or not vid or vid in seen:
+            raise ValidationError(f"{ctx}.id: duplicate or empty vector id {vid!r}")
+        seen.add(vid)
+        for sfield in ("source", "release_tag", "commit_sha", "dataset"):
+            if not isinstance(vec[sfield], str) or not vec[sfield].strip():
+                raise ValidationError(f"{ctx}.{sfield}: must be non-empty string")
+        for ifield in ("vs_id", "tg_id", "tc_id"):
+            if not _is_int(vec[ifield]) or vec[ifield] < 1:
+                raise ValidationError(f"{ctx}.{ifield}: must be positive integer")
+        alg = vec["algorithm"]
+        if alg not in ("ML-DSA-87", "SLH-DSA-SHAKE-256s"):
+            raise ValidationError(f"{ctx}.algorithm: unexpected algorithm {alg!r}")
+        if vec["mode"] != "external_pure":
+            raise ValidationError(f"{ctx}.mode: expected 'external_pure', got {vec['mode']!r}")
+        for hfield in ("pk_hex", "message_hex", "context_hex", "signature_hex"):
+            if not isinstance(vec[hfield], str) or not EVEN_HEX_RE.match(vec[hfield]):
+                raise ValidationError(f"{ctx}.{hfield}: must be lowercase even-length hex")
+        exp_pk_len = 2592 if alg == "ML-DSA-87" else 64
+        exp_sig_len = 4627 if alg == "ML-DSA-87" else 29792
+        if len(vec["pk_hex"]) != exp_pk_len * 2:
+            raise ValidationError(f"{ctx}.pk_hex: expected {exp_pk_len} bytes")
+        if len(vec["signature_hex"]) != exp_sig_len * 2:
+            raise ValidationError(f"{ctx}.signature_hex: expected {exp_sig_len} bytes")
+        if not _is_bool(vec["expected_valid"]):
+            raise ValidationError(f"{ctx}.expected_valid: must be bool")
+        acvp_coverage.add((alg, vec["context_hex"] == "", vec["expected_valid"]))
+
+    for alg in ("ML-DSA-87", "SLH-DSA-SHAKE-256s"):
+        for empty_ctx in (True, False):
+            for expected_valid in (True, False):
+                if (alg, empty_ctx, expected_valid) not in acvp_coverage:
+                    raise ValidationError(
+                        f"{path.name}: missing NIST ACVP coverage for "
+                        f"({alg}, empty_ctx={empty_ctx}, expected_valid={expected_valid})"
+                    )
+
+    for i, vec in enumerate(rfc_vecs):
+        ctx = f"{path.name}:rfc_spki_vectors[{i}]"
+        if not isinstance(vec, dict):
+            raise ValidationError(f"{ctx}: must be object")
+        _require_exact_keys(
+            vec,
+            {
+                "id",
+                "source",
+                "keytype",
+                "scheme",
+                "expected_oid",
+                "expected_raw_key_len",
+                "public_pem",
+            },
+            ctx,
+        )
+        vid = vec["id"]
+        if not isinstance(vid, str) or not vid or vid in seen:
+            raise ValidationError(f"{ctx}.id: duplicate or empty vector id {vid!r}")
+        seen.add(vid)
+        for sfield in ("source", "keytype", "scheme", "expected_oid", "public_pem"):
+            if not isinstance(vec[sfield], str) or not vec[sfield].strip():
+                raise ValidationError(f"{ctx}.{sfield}: must be non-empty string")
+        if not _is_int(vec["expected_raw_key_len"]) or vec["expected_raw_key_len"] < 1:
+            raise ValidationError(f"{ctx}.expected_raw_key_len: must be positive int")
+
+    for i, vec in enumerate(tap21_vecs):
+        ctx = f"{path.name}:independent_tap21_signature_vectors[{i}]"
+        if not isinstance(vec, dict):
+            raise ValidationError(f"{ctx}: must be object")
+        _require_exact_keys(
+            vec,
+            {
+                "id",
+                "source",
+                "commit_or_version",
+                "keytype",
+                "scheme",
+                "keyid",
+                "public_pem",
+                "payload_hex",
+                "signature_hex",
+                "expected_valid",
+            },
+            ctx,
+        )
+        vid = vec["id"]
+        if not isinstance(vid, str) or not vid or vid in seen:
+            raise ValidationError(f"{ctx}.id: duplicate or empty vector id {vid!r}")
+        seen.add(vid)
+        for sfield in ("source", "commit_or_version", "keytype", "scheme", "public_pem"):
+            if not isinstance(vec[sfield], str) or not vec[sfield].strip():
+                raise ValidationError(f"{ctx}.{sfield}: must be non-empty string")
+        kid = _check_digest(vec["keyid"], f"{ctx}.keyid")
+        calc_kid = hashlib.sha256(
+            _olpc_encode_canonical(
+                {
+                    "keytype": vec["keytype"],
+                    "keyval": {"public": vec["public_pem"]},
+                    "scheme": vec["scheme"],
+                }
+            )
+        ).hexdigest()
+        if calc_kid != kid:
+            raise ValidationError(f"{ctx}.keyid: {kid} != OLPC sha256 {calc_kid}")
+        for hfield in ("payload_hex", "signature_hex"):
+            if not isinstance(vec[hfield], str) or not EVEN_HEX_RE.match(vec[hfield]):
+                raise ValidationError(f"{ctx}.{hfield}: must be lowercase even-length hex")
+        if not _is_bool(vec["expected_valid"]):
+            raise ValidationError(f"{ctx}.expected_valid: must be bool")
+
+    for i, vec in enumerate(root_vecs):
+        ctx = f"{path.name}:independent_dual_family_root_vectors[{i}]"
+        if not isinstance(vec, dict):
+            raise ValidationError(f"{ctx}: must be object")
+        _require_exact_keys(
+            vec,
+            {
+                "id",
+                "provenance",
+                "now_utc",
+                "expected_genesis_sha256",
+                "root_json",
+                "expected_ok",
+                "expected_error",
+            },
+            ctx,
+        )
+        vid = vec["id"]
+        if not isinstance(vid, str) or not vid or vid in seen:
+            raise ValidationError(f"{ctx}.id: duplicate or empty vector id {vid!r}")
+        seen.add(vid)
+        prov = vec["provenance"]
+        if not isinstance(prov, dict):
+            raise ValidationError(f"{ctx}.provenance: must be object")
+        _require_exact_keys(prov, {"ml_dsa_signer", "slh_dsa_signer"}, f"{ctx}.provenance")
+        for pfield in ("ml_dsa_signer", "slh_dsa_signer"):
+            if not isinstance(prov[pfield], str) or not prov[pfield].strip():
+                raise ValidationError(f"{ctx}.provenance.{pfield}: must be non-empty string")
+        if not _is_int(vec["now_utc"]):
+            raise ValidationError(f"{ctx}.now_utc: must be int")
+        exp_gen = _check_digest(vec["expected_genesis_sha256"], f"{ctx}.expected_genesis_sha256")
+        if not isinstance(vec["root_json"], str) or not vec["root_json"]:
+            raise ValidationError(f"{ctx}.root_json: must be non-empty string")
+        calc_gen = hashlib.sha256(vec["root_json"].encode("utf-8")).hexdigest()
+        if calc_gen != exp_gen:
+            raise ValidationError(f"{ctx}.expected_genesis_sha256: {exp_gen} != {calc_gen}")
+        parsed = json.loads(vec["root_json"])
+        for kid, key_obj in parsed["signed"]["keys"].items():
+            calc_kid = hashlib.sha256(_olpc_encode_canonical(key_obj)).hexdigest()
+            if calc_kid != kid:
+                raise ValidationError(f"{ctx}: keyid {kid} != OLPC sha256 {calc_kid}")
+        if not _is_bool(vec["expected_ok"]):
+            raise ValidationError(f"{ctx}.expected_ok: must be bool")
+        if vec["expected_ok"]:
+            if vec["expected_error"] is not None:
+                raise ValidationError(f"{ctx}.expected_error: must be null when expected_ok=true")
+        elif vec["expected_error"] not in RELEASE_VERIFY_ERRORS:
+            raise ValidationError(f"{ctx}.expected_error: unknown error {vec['expected_error']!r}")
+
+    return len(acvp_vecs) + len(rfc_vecs) + len(tap21_vecs) + len(root_vecs)
+
+
 def validate_release_verify_cases() -> tuple[int, int]:
     if not RELEASE_VERIFY_CASES_DIR.is_dir():
         raise ValidationError(f"{RELEASE_VERIFY_CASES_DIR} does not exist")
@@ -1964,6 +2180,8 @@ def validate_release_verify_cases() -> tuple[int, int]:
             total_vectors += _validate_rv_paths_artifacts_file(path, data)
         elif kind == "tuf_pq_vectors":
             total_vectors += _validate_rv_tuf_pq_file(path, data)
+        elif kind == "nist_acvp_and_interop":
+            total_vectors += _validate_rv_nist_acvp_and_interop_file(path, data)
         else:
             raise ValidationError(f"{path.name}: unknown release_verify kind {kind!r}")
 

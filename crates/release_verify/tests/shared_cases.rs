@@ -497,3 +497,243 @@ fn live_deterministic_mldsa87_and_slhdsa_shake256s_root_round_trip() {
     .unwrap();
     assert_eq!(out.final_version.get(), 1);
 }
+
+// ============================================================================
+// File 04: Official NIST ACVP (FIPS 204 / FIPS 205) & Independent Interop
+// ============================================================================
+
+#[derive(Debug, Deserialize)]
+struct NistAcvpAndInteropCaseFile {
+    rules: u32,
+    kind: String,
+    nist_acvp_vectors: Vec<NistAcvpVector>,
+    rfc_spki_vectors: Vec<RfcSpkiVector>,
+    independent_tap21_signature_vectors: Vec<IndependentTap21SigVector>,
+    independent_dual_family_root_vectors: Vec<IndependentDualFamilyRootVector>,
+}
+
+#[derive(Debug, Deserialize)]
+struct NistAcvpVector {
+    id: String,
+    algorithm: String,
+    mode: String,
+    pk_hex: String,
+    message_hex: String,
+    context_hex: String,
+    signature_hex: String,
+    expected_valid: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct RfcSpkiVector {
+    id: String,
+    keytype: String,
+    scheme: String,
+    expected_oid: String,
+    expected_raw_key_len: usize,
+    public_pem: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct IndependentTap21SigVector {
+    id: String,
+    keytype: String,
+    scheme: String,
+    keyid: String,
+    public_pem: String,
+    payload_hex: String,
+    signature_hex: String,
+    expected_valid: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct IndependentDualFamilyRootVector {
+    id: String,
+    now_utc: i64,
+    expected_genesis_sha256: String,
+    root_json: String,
+    expected_ok: bool,
+    expected_error: Option<String>,
+}
+
+#[allow(
+    clippy::unwrap_used,
+    reason = "Test helper loading validated committed shared test vectors"
+)]
+fn load_case_04() -> NistAcvpAndInteropCaseFile {
+    let raw =
+        std::fs::read_to_string(cases_dir().join("04_nist_acvp_and_interop_vectors.json")).unwrap();
+    let file: NistAcvpAndInteropCaseFile = serde_json::from_str(&raw).unwrap();
+    assert_eq!(file.rules, 1);
+    assert_eq!(file.kind, "nist_acvp_and_interop");
+    file
+}
+
+#[test]
+fn shared_case_04_nist_acvp_fips204_and_fips205_vectors() {
+    use keepasswm_core_release_verify::{
+        ML_DSA_87_PUBLIC_KEY_LEN, OID_ML_DSA_87, OID_SLH_DSA_SHAKE_256S,
+        SLH_DSA_SHAKE_256S_PUBLIC_KEY_LEN,
+    };
+    use ml_dsa::MlDsa87;
+    use pkcs8::der::asn1::BitStringRef;
+    use pkcs8::der::{Decode as _, Encode as _};
+    use pkcs8::{AlgorithmIdentifierRef, SubjectPublicKeyInfoRef};
+    use slh_dsa::Shake256s;
+
+    let file = load_case_04();
+    assert_eq!(file.nist_acvp_vectors.len(), 8);
+
+    for vec in &file.nist_acvp_vectors {
+        assert_eq!(vec.mode, "external_pure", "vector {}", vec.id);
+        let pk_bytes = base16ct::lower::decode_vec(&vec.pk_hex).unwrap();
+        let msg_bytes = base16ct::lower::decode_vec(&vec.message_hex).unwrap();
+        let ctx_bytes = base16ct::lower::decode_vec(&vec.context_hex).unwrap();
+        let sig_bytes = base16ct::lower::decode_vec(&vec.signature_hex).unwrap();
+
+        match vec.algorithm.as_str() {
+            "ML-DSA-87" => {
+                assert_eq!(pk_bytes.len(), ML_DSA_87_PUBLIC_KEY_LEN);
+                let spki_der = SubjectPublicKeyInfoRef {
+                    algorithm: AlgorithmIdentifierRef {
+                        oid: OID_ML_DSA_87,
+                        parameters: None,
+                    },
+                    subject_public_key: BitStringRef::from_bytes(&pk_bytes).unwrap(),
+                }
+                .to_der()
+                .unwrap();
+                let spki = SubjectPublicKeyInfoRef::from_der(&spki_der).unwrap();
+                let vk = ml_dsa::VerifyingKey::<MlDsa87>::try_from(spki).unwrap();
+                let sig = ml_dsa::Signature::<MlDsa87>::try_from(sig_bytes.as_slice()).unwrap();
+                assert_eq!(
+                    vk.verify_with_context(&msg_bytes, &ctx_bytes, &sig),
+                    vec.expected_valid,
+                    "NIST ACVP ML-DSA-87 mismatch for {}",
+                    vec.id
+                );
+            }
+            "SLH-DSA-SHAKE-256s" => {
+                assert_eq!(pk_bytes.len(), SLH_DSA_SHAKE_256S_PUBLIC_KEY_LEN);
+                let spki_der = SubjectPublicKeyInfoRef {
+                    algorithm: AlgorithmIdentifierRef {
+                        oid: OID_SLH_DSA_SHAKE_256S,
+                        parameters: None,
+                    },
+                    subject_public_key: BitStringRef::from_bytes(&pk_bytes).unwrap(),
+                }
+                .to_der()
+                .unwrap();
+                let spki = SubjectPublicKeyInfoRef::from_der(&spki_der).unwrap();
+                assert_eq!(spki.algorithm.oid, OID_SLH_DSA_SHAKE_256S);
+                assert!(spki.algorithm.parameters.is_none());
+                let raw_pk = spki.subject_public_key.as_bytes().unwrap();
+                let vk = slh_dsa::VerifyingKey::<Shake256s>::try_from(raw_pk).unwrap();
+                let sig = slh_dsa::Signature::<Shake256s>::try_from(sig_bytes.as_slice()).unwrap();
+                assert_eq!(
+                    vk.try_verify_with_context(&msg_bytes, &ctx_bytes, &sig)
+                        .is_ok(),
+                    vec.expected_valid,
+                    "NIST ACVP SLH-DSA-SHAKE-256s mismatch for {}",
+                    vec.id
+                );
+            }
+            other => panic!("unexpected NIST ACVP algorithm {other} in {}", vec.id),
+        }
+    }
+}
+
+#[test]
+fn shared_case_04_rfc_spki_and_independent_interop_vectors() {
+    use keepasswm_core_release_verify::{
+        OID_ML_DSA_87, OID_SLH_DSA_SHAKE_256S, build_tap21_v1_presign_message,
+    };
+    use ml_dsa::MlDsa87;
+    use pkcs8::SubjectPublicKeyInfoRef;
+    use pkcs8::der::{Decode as _, pem};
+    use serde_json::json;
+    use slh_dsa::Shake256s;
+
+    let file = load_case_04();
+
+    // 1. Official IETF RFC 9881 Appendix C.2 ML-DSA-87 SPKI PEM
+    for vec in &file.rfc_spki_vectors {
+        let (label, der_bytes) = pem::decode_vec(vec.public_pem.as_bytes()).unwrap();
+        assert_eq!(label, "PUBLIC KEY", "vector {}", vec.id);
+        let spki = SubjectPublicKeyInfoRef::from_der(&der_bytes).unwrap();
+        assert!(spki.algorithm.parameters.is_none(), "vector {}", vec.id);
+        assert_eq!(spki.algorithm.oid.to_string(), vec.expected_oid);
+        let raw_key = spki.subject_public_key.as_bytes().unwrap();
+        assert_eq!(raw_key.len(), vec.expected_raw_key_len);
+        assert_eq!(vec.keytype, "ml-dsa");
+        assert_eq!(vec.scheme, "ml-dsa-87/1");
+        let _vk = ml_dsa::VerifyingKey::<MlDsa87>::try_from(spki).unwrap();
+    }
+
+    // 2. Independent TAP 21 v1 vectors (securesystemslib, OpenSSL 4.0.3, Cloudflare CIRCL v1.6.5)
+    for vec in &file.independent_tap21_signature_vectors {
+        let key_obj = json!({
+            "keytype": vec.keytype,
+            "keyval": { "public": vec.public_pem },
+            "scheme": vec.scheme,
+        });
+        let calc_kid = Sha256Hex::digest_bytes(
+            &canonicalize_json_bytes(key_obj.to_string().as_bytes(), MAX_TARGETS_BYTES).unwrap(),
+        )
+        .to_hex_string();
+        assert_eq!(calc_kid, vec.keyid, "OLPC keyid mismatch for {}", vec.id);
+
+        let (label, der_bytes) = pem::decode_vec(vec.public_pem.as_bytes()).unwrap();
+        assert_eq!(label, "PUBLIC KEY", "vector {}", vec.id);
+        let spki = SubjectPublicKeyInfoRef::from_der(&der_bytes).unwrap();
+        assert!(spki.algorithm.parameters.is_none(), "vector {}", vec.id);
+
+        let payload = base16ct::lower::decode_vec(&vec.payload_hex).unwrap();
+        let pre_msg = build_tap21_v1_presign_message(&payload);
+        let sig_bytes = base16ct::lower::decode_vec(&vec.signature_hex).unwrap();
+
+        let actual = match vec.scheme.as_str() {
+            "ml-dsa-87/1" => {
+                assert_eq!(spki.algorithm.oid, OID_ML_DSA_87);
+                let vk = ml_dsa::VerifyingKey::<MlDsa87>::try_from(spki).unwrap();
+                let sig = ml_dsa::Signature::<MlDsa87>::try_from(sig_bytes.as_slice()).unwrap();
+                vk.verify_with_context(&pre_msg, &[], &sig)
+            }
+            "kpwm-slh-dsa-shake-256s/1" => {
+                assert_eq!(spki.algorithm.oid, OID_SLH_DSA_SHAKE_256S);
+                let raw_pk = spki.subject_public_key.as_bytes().unwrap();
+                let vk = slh_dsa::VerifyingKey::<Shake256s>::try_from(raw_pk).unwrap();
+                let sig = slh_dsa::Signature::<Shake256s>::try_from(sig_bytes.as_slice()).unwrap();
+                vk.try_verify_with_context(&pre_msg, &[], &sig).is_ok()
+            }
+            other => panic!("unexpected scheme {other} in {}", vec.id),
+        };
+        assert_eq!(
+            actual, vec.expected_valid,
+            "independent TAP 21 verification mismatch for {}",
+            vec.id
+        );
+    }
+
+    // 3. Full end-to-end dual-family TUF 1.root.json signed independently by OpenSSL 4.0.3 + CIRCL v1.6.5
+    for vec in &file.independent_dual_family_root_vectors {
+        let res = verify_root_chain(&VerifyRootChainInput {
+            now_utc: UnixSeconds::new(vec.now_utc),
+            expected_genesis_sha256: Sha256Hex::parse(&vec.expected_genesis_sha256).unwrap(),
+            genesis_root_json: vec.root_json.clone(),
+            root_updates: Vec::new(),
+        });
+        if vec.expected_ok {
+            let out = res.unwrap_or_else(|e| panic!("interop root {} failed: {e}", vec.id));
+            assert_eq!(out.final_version.get(), 1, "vector {}", vec.id);
+        } else {
+            let err = res.expect_err(&format!("interop root {} expected error", vec.id));
+            assert_eq!(
+                Some(err.as_str()),
+                vec.expected_error.as_deref(),
+                "vector {}",
+                vec.id
+            );
+        }
+    }
+}

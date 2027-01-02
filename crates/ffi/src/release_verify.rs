@@ -17,7 +17,7 @@ use keepasswm_core_release_verify::{
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::protocol::{Status, deserialize_json_object, serialize_response};
+use crate::protocol::{JsonObject, Status, deserialize_json_object, serialize_response};
 
 /// Rules version for all v1 `release_verify.*` FFI operations.
 pub const RELEASE_VERIFY_RULES_VERSION: u32 = 1;
@@ -162,12 +162,12 @@ struct VerifyMetadataRequest {
     channel: String,
     embedded_genesis_sha256: String,
     embedded_root_json: String,
-    cached_state: Option<ChannelStateDto>,
+    cached_state: Option<JsonObject<ChannelStateDto>>,
     fetched_root_updates: Vec<String>,
     fetched_timestamp_json: String,
     fetched_snapshot_json: Option<String>,
     fetched_targets_json: Option<String>,
-    expected_target: TargetExpectationInput,
+    expected_target: JsonObject<TargetExpectationInput>,
 }
 
 #[derive(Debug, Serialize)]
@@ -323,7 +323,7 @@ fn convert_metadata_request(
     let channel = Channel::parse(&req.channel)?;
     let embedded_genesis_sha256 = Sha256Hex::parse(&req.embedded_genesis_sha256)?;
     let cached_state = match req.cached_state {
-        Some(cs) => Some(ChannelState {
+        Some(JsonObject(cs)) => Some(ChannelState {
             genesis_sha256: Sha256Hex::parse(&cs.genesis_sha256)?,
             root_json: cs.root_json,
             timestamp_json: cs.timestamp_json,
@@ -332,8 +332,9 @@ fn convert_metadata_request(
         }),
         None => None,
     };
+    let expected_target = req.expected_target.0;
     let installed_monotonic_build =
-        MonotonicBuild::new(req.expected_target.installed_monotonic_build.0)?;
+        MonotonicBuild::new(expected_target.installed_monotonic_build.0)?;
 
     Ok(VerifyMetadataInput {
         now_utc: UnixSeconds::new(req.now_utc.0),
@@ -346,16 +347,15 @@ fn convert_metadata_request(
         fetched_snapshot_json: req.fetched_snapshot_json,
         fetched_targets_json: req.fetched_targets_json,
         expected_target: TargetExpectation {
-            target_path: req.expected_target.target_path,
-            repo: req.expected_target.repo,
-            platform: req.expected_target.platform,
-            artifact_kind: req.expected_target.artifact_kind,
-            installed_version: req.expected_target.installed_version,
+            target_path: expected_target.target_path,
+            repo: expected_target.repo,
+            platform: expected_target.platform,
+            artifact_kind: expected_target.artifact_kind,
+            installed_version: expected_target.installed_version,
             installed_monotonic_build,
-            allow_same_version: req.expected_target.allow_same_version,
-            android_package_id: req.expected_target.android_package_id,
-            installed_android_version_code: req
-                .expected_target
+            allow_same_version: expected_target.allow_same_version,
+            android_package_id: expected_target.android_package_id,
+            installed_android_version_code: expected_target
                 .installed_android_version_code
                 .map(|c| c.0),
         },

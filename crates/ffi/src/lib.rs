@@ -1389,4 +1389,74 @@ mod tests {
             assert!(resp.is_none());
         }
     }
+
+    #[test]
+    fn release_verify_metadata_rejects_positional_nested_arrays() {
+        let dig_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+        let positional_cached_state = serde_json::json!({
+            "op": "release_verify.verify_metadata",
+            "rules": 1,
+            "input": {
+                "now_utc": "1800000000",
+                "channel": "stable",
+                "embedded_genesis_sha256": dig_a,
+                "embedded_root_json": "{}",
+                "cached_state": [dig_a, "{}", null, null, null],
+                "fetched_root_updates": [],
+                "fetched_timestamp_json": "{}",
+                "fetched_snapshot_json": null,
+                "fetched_targets_json": null,
+                "expected_target": {
+                    "target_path": "stable/keepasswm-desktop/2.8.0-wm.12/app.AppImage",
+                    "repo": "keepasswm-desktop",
+                    "platform": "linux-x86_64",
+                    "artifact_kind": "appimage",
+                    "installed_version": "2.8.0-wm.11",
+                    "installed_monotonic_build": "41",
+                    "allow_same_version": false,
+                    "android_package_id": null,
+                    "installed_android_version_code": null
+                }
+            }
+        })
+        .to_string();
+
+        let positional_expected_target = serde_json::json!({
+            "op": "release_verify.verify_metadata",
+            "rules": 1,
+            "input": {
+                "now_utc": "1800000000",
+                "channel": "stable",
+                "embedded_genesis_sha256": dig_a,
+                "embedded_root_json": "{}",
+                "cached_state": null,
+                "fetched_root_updates": [],
+                "fetched_timestamp_json": "{}",
+                "fetched_snapshot_json": null,
+                "fetched_targets_json": null,
+                "expected_target": [
+                    "stable/keepasswm-desktop/2.8.0-wm.12/app.AppImage",
+                    "keepasswm-desktop",
+                    "linux-x86_64",
+                    "appimage",
+                    "2.8.0-wm.11",
+                    "41",
+                    false,
+                    null,
+                    null
+                ]
+            }
+        })
+        .to_string();
+
+        for bad in [
+            positional_cached_state.as_str(),
+            positional_expected_target.as_str(),
+        ] {
+            let (status, resp) = call_json(bad);
+            assert_eq!(status, KPWM_STATUS_BAD_INPUT, "case failed: {bad}");
+            assert!(resp.is_none());
+        }
+    }
 }

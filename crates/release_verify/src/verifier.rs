@@ -550,21 +550,17 @@ fn verify_target_selection_step(
         semver::Version::parse(&exp.installed_version).map_err(|_| VerifyError::InvalidSemver)?;
     let target_semver =
         semver::Version::parse(&custom.version).map_err(|_| VerifyError::InvalidSemver)?;
+    let min_updater_semver = custom
+        .min_updater_version
+        .as_deref()
+        .map(semver::Version::parse)
+        .transpose()
+        .map_err(|_| VerifyError::InvalidSemver)?;
 
-    if let Some(min_updater_str) = &custom.min_updater_version {
-        let min_updater_semver =
-            semver::Version::parse(min_updater_str).map_err(|_| VerifyError::InvalidSemver)?;
-        if installed_semver < min_updater_semver {
-            return Ok(VerifyStatus::ManualUpdateRequired {
-                min_updater_version: min_updater_str.clone(),
-                target_version: custom.version,
-            });
-        }
-    }
-
-    // Enforce strict agreement between `custom.monotonic_build` and `custom.version`.
+    // Enforce strict agreement between `custom.monotonic_build` and `custom.version`
+    // using SemVer 2.0.0 §10 precedence (ignoring `+build` metadata).
     let build_cmp = custom.monotonic_build.cmp(&exp.installed_monotonic_build);
-    let semver_cmp = target_semver.cmp(&installed_semver);
+    let semver_cmp = target_semver.cmp_precedence(&installed_semver);
     if build_cmp != semver_cmp {
         return Err(VerifyError::VersionInconsistency);
     }
@@ -582,6 +578,16 @@ fn verify_target_selection_step(
         custom.android_version_code,
         semver_cmp,
     )?;
+
+    if let (Some(min_updater_str), Some(min_updater_ver)) =
+        (&custom.min_updater_version, &min_updater_semver)
+        && installed_semver.cmp_precedence(min_updater_ver) == Ordering::Less
+    {
+        return Ok(VerifyStatus::ManualUpdateRequired {
+            min_updater_version: min_updater_str.clone(),
+            target_version: custom.version,
+        });
+    }
 
     Ok(VerifyStatus::Verified(VerifiedTarget {
         target_path: validated_path.as_str().to_owned(),
@@ -636,8 +642,9 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use super::*;
-    use crate::metadata::RoleSpec;
-    use crate::types::{KeyId, UnixSeconds};
+    use crate::canonical_json::CanonValue;
+    use crate::metadata::{ParsedTargetEntry, RoleSpec};
+    use crate::types::{Channel, KeyId, MonotonicBuild, TargetExpectation, UnixSeconds};
 
     fn dummy_root(ts_byte: u8, snap_byte: u8, tgt_byte: u8) -> ParsedRoot {
         let mk_role = |b: u8| RoleSpec {
@@ -680,5 +687,270 @@ mod tests {
         let (mut ts, mut snap, mut tgt) = (Some("t".into()), Some("s".into()), Some("g".into()));
         invalidate_caches_on_root_change(&base, &same, &mut ts, &mut snap, &mut tgt);
         assert!(ts.is_some() && snap.is_some() && tgt.is_some());
+    }
+
+    struct Step6TargetSpec<'a> {
+        target_path: &'a str,
+        repo: &'a str,
+        platform: &'a str,
+        artifact_kind: &'a str,
+        target_version: &'a str,
+        target_build: u64,
+        min_updater_version: Option<&'a str>,
+        target_android: Option<(&'a str, u64)>,
+    }
+
+    fn make_step6_fixture(
+        spec: &Step6TargetSpec<'_>,
+        expected_target: TargetExpectation,
+    ) -> (VerifyMetadataInput, ParsedTargets) {
+        let mut custom = BTreeMap::new();
+        custom.insert(
+            "channel".to_owned(),
+            CanonValue::String("stable".to_owned()),
+        );
+        custom.insert("repo".to_owned(), CanonValue::String(spec.repo.to_owned()));
+        custom.insert(
+            "platform".to_owned(),
+            CanonValue::String(spec.platform.to_owned()),
+        );
+        custom.insert(
+            "artifact_kind".to_owned(),
+            CanonValue::String(spec.artifact_kind.to_owned()),
+        );
+        custom.insert(
+            "version".to_owned(),
+            CanonValue::String(spec.target_version.to_owned()),
+        );
+        custom.insert(
+            "monotonic_build".to_owned(),
+            CanonValue::Uint(spec.target_build),
+        );
+        if let Some(min_up) = spec.min_updater_version {
+            custom.insert(
+                "min_updater_version".to_owned(),
+                CanonValue::String(min_up.to_owned()),
+            );
+        }
+        if let Some((pkg, code)) = spec.target_android {
+            custom.insert(
+                "android_package_id".to_owned(),
+                CanonValue::String(pkg.to_owned()),
+            );
+            custom.insert("android_version_code".to_owned(), CanonValue::Uint(code));
+        }
+
+        let mut targets = BTreeMap::new();
+        targets.insert(
+            spec.target_path.to_owned(),
+            ParsedTargetEntry {
+                length: 1024,
+                sha256: Sha256Hex::digest_bytes(b"artifact"),
+                custom: Some(custom),
+            },
+        );
+        let parsed_targets = ParsedTargets {
+            canonical_signed: Vec::new(),
+            signatures: Vec::new(),
+            version: TufVersion::new(1).unwrap(),
+            expires: UnixSeconds::new(2_000_000_000),
+            targets,
+        };
+        let input = VerifyMetadataInput {
+            now_utc: UnixSeconds::new(1_800_000_000),
+            channel: Channel::Stable,
+            embedded_genesis_sha256: Sha256Hex::digest_bytes(b"root"),
+            embedded_root_json: String::new(),
+            cached_state: None,
+            fetched_root_updates: Vec::new(),
+            fetched_timestamp_json: String::new(),
+            fetched_snapshot_json: None,
+            fetched_targets_json: None,
+            expected_target,
+        };
+        (input, parsed_targets)
+    }
+
+    fn desktop_expectation(
+        target_path: &str,
+        installed_version: &str,
+        installed_build: u64,
+        allow_same_version: bool,
+    ) -> TargetExpectation {
+        TargetExpectation {
+            target_path: target_path.to_owned(),
+            repo: "keepasswm-desktop".to_owned(),
+            platform: "linux-x86_64".to_owned(),
+            artifact_kind: "appimage".to_owned(),
+            installed_version: installed_version.to_owned(),
+            installed_monotonic_build: MonotonicBuild::new(installed_build).unwrap(),
+            allow_same_version,
+            android_package_id: None,
+            installed_android_version_code: None,
+        }
+    }
+
+    #[test]
+    fn step6_enforces_downgrade_consistency_and_android_before_manual_update_required() {
+        // 1. Downgraded target with installed_version < min_updater_version MUST fail closed.
+        let path = "stable/keepasswm-desktop/1.0.0/app.AppImage";
+        let (input, targets) = make_step6_fixture(
+            &Step6TargetSpec {
+                target_path: path,
+                repo: "keepasswm-desktop",
+                platform: "linux-x86_64",
+                artifact_kind: "appimage",
+                target_version: "1.0.0",
+                target_build: 10,
+                min_updater_version: Some("3.0.0"),
+                target_android: None,
+            },
+            desktop_expectation(path, "2.0.0", 20, false),
+        );
+        assert_eq!(
+            verify_target_selection_step(&input, &targets),
+            Err(VerifyError::VersionDowngrade)
+        );
+
+        // 2. Version-inconsistent target with installed_version < min_updater_version MUST fail closed.
+        let path_inc = "stable/keepasswm-desktop/2.0.0/app.AppImage";
+        let (input, targets) = make_step6_fixture(
+            &Step6TargetSpec {
+                target_path: path_inc,
+                repo: "keepasswm-desktop",
+                platform: "linux-x86_64",
+                artifact_kind: "appimage",
+                target_version: "2.0.0",
+                target_build: 10,
+                min_updater_version: Some("1.5.0"),
+                target_android: None,
+            },
+            desktop_expectation(path_inc, "1.0.0", 20, false),
+        );
+        assert_eq!(
+            verify_target_selection_step(&input, &targets),
+            Err(VerifyError::VersionInconsistency)
+        );
+
+        // 3. Wrong Android package ID with installed_version < min_updater_version MUST fail closed.
+        let apk_path = "stable/keepasswm-android/2.0.0/app.apk";
+        let android_exp = TargetExpectation {
+            target_path: apk_path.to_owned(),
+            repo: "keepasswm-android".to_owned(),
+            platform: "android-arm64".to_owned(),
+            artifact_kind: "apk".to_owned(),
+            installed_version: "1.0.0".to_owned(),
+            installed_monotonic_build: MonotonicBuild::new(10).unwrap(),
+            allow_same_version: false,
+            android_package_id: Some("io.github.wmdanor.keepasswm".to_owned()),
+            installed_android_version_code: Some(100),
+        };
+        let (input, targets) = make_step6_fixture(
+            &Step6TargetSpec {
+                target_path: apk_path,
+                repo: "keepasswm-android",
+                platform: "android-arm64",
+                artifact_kind: "apk",
+                target_version: "2.0.0",
+                target_build: 20,
+                min_updater_version: Some("1.5.0"),
+                target_android: Some(("com.attacker.wrong", 200)),
+            },
+            android_exp.clone(),
+        );
+        assert_eq!(
+            verify_target_selection_step(&input, &targets),
+            Err(VerifyError::TargetMetadataMismatch)
+        );
+
+        // 4. Valid upgrade with matching Android fields and installed < min_updater_version returns ManualUpdateRequired.
+        let (input, targets) = make_step6_fixture(
+            &Step6TargetSpec {
+                target_path: apk_path,
+                repo: "keepasswm-android",
+                platform: "android-arm64",
+                artifact_kind: "apk",
+                target_version: "2.0.0",
+                target_build: 20,
+                min_updater_version: Some("1.5.0"),
+                target_android: Some(("io.github.wmdanor.keepasswm", 200)),
+            },
+            android_exp,
+        );
+        assert_eq!(
+            verify_target_selection_step(&input, &targets),
+            Ok(VerifyStatus::ManualUpdateRequired {
+                min_updater_version: "1.5.0".to_owned(),
+                target_version: "2.0.0".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn step6_uses_semver_precedence_ignoring_build_metadata() {
+        let path = "stable/keepasswm-desktop/1.0.0/app.AppImage";
+
+        // 1.0.0+b and 1.0.0+a have equal SemVer precedence -> same-version rejected unless allow_same_version=true.
+        let (mut input, targets) = make_step6_fixture(
+            &Step6TargetSpec {
+                target_path: path,
+                repo: "keepasswm-desktop",
+                platform: "linux-x86_64",
+                artifact_kind: "appimage",
+                target_version: "1.0.0+b",
+                target_build: 10,
+                min_updater_version: None,
+                target_android: None,
+            },
+            desktop_expectation(path, "1.0.0+a", 10, false),
+        );
+        assert_eq!(
+            verify_target_selection_step(&input, &targets),
+            Err(VerifyError::VersionDowngrade)
+        );
+        input.expected_target.allow_same_version = true;
+        assert!(matches!(
+            verify_target_selection_step(&input, &targets),
+            Ok(VerifyStatus::Verified(_))
+        ));
+
+        // 1.0.0+b with higher monotonic_build vs 1.0.0+a MUST be VersionInconsistency (equal precedence, build increased).
+        let (input, targets) = make_step6_fixture(
+            &Step6TargetSpec {
+                target_path: path,
+                repo: "keepasswm-desktop",
+                platform: "linux-x86_64",
+                artifact_kind: "appimage",
+                target_version: "1.0.0+b",
+                target_build: 11,
+                min_updater_version: None,
+                target_android: None,
+            },
+            desktop_expectation(path, "1.0.0+a", 10, false),
+        );
+        assert_eq!(
+            verify_target_selection_step(&input, &targets),
+            Err(VerifyError::VersionInconsistency)
+        );
+
+        // installed="1.0.0+a" vs min_updater_version="1.0.0+b": equal precedence MUST verify, NOT ManualUpdateRequired.
+        let path_up = "stable/keepasswm-desktop/1.1.0/app.AppImage";
+        let (input, targets) = make_step6_fixture(
+            &Step6TargetSpec {
+                target_path: path_up,
+                repo: "keepasswm-desktop",
+                platform: "linux-x86_64",
+                artifact_kind: "appimage",
+                target_version: "1.1.0+c",
+                target_build: 11,
+                min_updater_version: Some("1.0.0+b"),
+                target_android: None,
+            },
+            desktop_expectation(path_up, "1.0.0+a", 10, false),
+        );
+        assert!(matches!(
+            verify_target_selection_step(&input, &targets),
+            Ok(VerifyStatus::Verified(_))
+        ));
     }
 }

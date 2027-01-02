@@ -324,4 +324,43 @@ mod tests {
             Err(VerifyError::DuplicateSignatureKeyId)
         );
     }
+
+    #[test]
+    fn internal_parse_and_verify_match_external_rfc_and_independent_tap21_vectors() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../cases/release_verify/04_nist_acvp_and_interop_vectors.json");
+        let raw = std::fs::read_to_string(path).unwrap();
+        let doc: serde_json::Value = serde_json::from_str(&raw).unwrap();
+
+        for rfc_vec in doc["rfc_spki_vectors"].as_array().unwrap() {
+            let kt = rfc_vec["keytype"].as_str().unwrap();
+            let sc = rfc_vec["scheme"].as_str().unwrap();
+            let pem = rfc_vec["public_pem"].as_str().unwrap();
+            let key = parse_verified_key(kt, sc, pem).unwrap();
+            assert!(matches!(key, VerifiedKey::MlDsa87(_)));
+        }
+
+        for sig_vec in doc["independent_tap21_signature_vectors"]
+            .as_array()
+            .unwrap()
+        {
+            let id = sig_vec["id"].as_str().unwrap();
+            let kt = sig_vec["keytype"].as_str().unwrap();
+            let sc = sig_vec["scheme"].as_str().unwrap();
+            let pem = sig_vec["public_pem"].as_str().unwrap();
+            let payload =
+                base16ct::lower::decode_vec(sig_vec["payload_hex"].as_str().unwrap()).unwrap();
+            let sig_hex = sig_vec["signature_hex"].as_str().unwrap();
+            let expected_valid = sig_vec["expected_valid"].as_bool().unwrap();
+
+            let key = parse_verified_key(kt, sc, pem).unwrap();
+            let pre_msg = build_tap21_v1_presign_message(&payload);
+            let verified = verify_single_signature(&pre_msg, &key, sig_hex).unwrap();
+            assert_eq!(
+                verified.is_some(),
+                expected_valid,
+                "internal verify_single_signature mismatch for {id}"
+            );
+        }
+    }
 }
