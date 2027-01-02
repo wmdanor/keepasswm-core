@@ -349,47 +349,44 @@ mod fast_tests {
             let ro_dir = d.join("readonly");
             fs::create_dir_all(&ro_dir).unwrap();
             fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o555)).unwrap();
-            let ro_pub = ro_dir.join("out.pub");
-            let cleanup_priv = d.join("cleanup.priv");
-            assert!(
-                run_from_args_with_env(
-                    [
-                        "keepasswm-release-sign",
-                        "keygen",
-                        "--scheme",
-                        "ml-dsa-87",
-                        "--private-out",
-                        cleanup_priv.to_str().unwrap(),
-                        "--public-out",
-                        ro_pub.to_str().unwrap(),
-                    ],
-                    &|_| None,
-                )
-                .is_err()
-            );
-            assert!(!cleanup_priv.exists());
-
-            assert!(
-                run_from_args_with_env(
-                    [
-                        "keepasswm-release-sign",
-                        "keygen",
-                        "--scheme",
-                        "ml-dsa-87",
-                        "--private-out",
-                        cleanup_priv.to_str().unwrap(),
-                        "--public-out",
-                        ro_pub.to_str().unwrap(),
-                        "--force",
-                    ],
-                    &|_| None,
-                )
-                .is_err()
-            );
-            assert!(cleanup_priv.exists());
+            if readonly_dir_blocks_writes(&ro_dir) {
+                let (ro_pub, cleanup_priv) = (ro_dir.join("out.pub"), d.join("cleanup.priv"));
+                let base = [
+                    "keepasswm-release-sign",
+                    "keygen",
+                    "--scheme",
+                    "ml-dsa-87",
+                    "--private-out",
+                    cleanup_priv.to_str().unwrap(),
+                    "--public-out",
+                    ro_pub.to_str().unwrap(),
+                ];
+                assert!(run_from_args_with_env(base, &|_| None).is_err());
+                assert!(!cleanup_priv.exists());
+                let mut forced = base.to_vec();
+                forced.push("--force");
+                assert!(run_from_args_with_env(forced, &|_| None).is_err());
+                assert!(cleanup_priv.exists());
+            }
             fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o755)).unwrap();
         }
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    fn readonly_dir_blocks_writes(dir: &Path) -> bool {
+        let probe = dir.join(".write-probe");
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)
+        {
+            Ok(_) => {
+                let _ = fs::remove_file(&probe);
+                false
+            }
+            Err(_) => true,
+        }
     }
 
     #[test]

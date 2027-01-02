@@ -20,12 +20,17 @@
 //! This crate performs zero filesystem I/O, zero network I/O, zero system clock reads, zero RNG,
 //! zero logging, and zero global mutable state.
 
+mod anchors;
 mod canonical_json;
 mod crypto;
 mod error;
 mod metadata;
 mod verifier;
 
+pub use crate::anchors::{
+    PREVIEW_GENESIS_ROOT_JSON, PREVIEW_GENESIS_ROOT_SHA256, PinnedTrustAnchor,
+    STABLE_GENESIS_ROOT_JSON, STABLE_GENESIS_ROOT_SHA256, pinned_trust_anchor,
+};
 pub use crate::canonical_json::{
     CanonValue, canonicalize_json_bytes, parse_strict_json, to_olpc_canonical_json,
 };

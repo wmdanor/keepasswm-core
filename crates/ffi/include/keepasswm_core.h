@@ -43,6 +43,7 @@ typedef int32_t kpwm_status_t;
  *   - "release_verify.verify_metadata"   : TUF v1.0.37 dual-family PQ release metadata verifier
  *   - "release_verify.verify_root_chain" : Sequential TUF Root rotation chain verifier
  *   - "release_verify.verify_artifact"   : Constant-time artifact length + SHA-256 verifier
+ *   - "release_verify.pinned_anchor"     : Read-only compiled-in TUF genesis trust anchor lookup
  *
  * For all sync.* and release_verify.* operations, 64-bit integers (u64/i64) are passed and
  * returned as canonical base-10 ASCII strings to preserve exact precision across all JSON

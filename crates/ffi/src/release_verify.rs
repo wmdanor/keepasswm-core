@@ -11,7 +11,7 @@ use std::fmt;
 
 use keepasswm_core_release_verify::{
     Channel, ChannelState, MonotonicBuild, Sha256Hex, TargetExpectation, UnixSeconds,
-    VerifiedTarget, VerifyMetadataInput, VerifyRootChainInput, VerifyStatus,
+    VerifiedTarget, VerifyMetadataInput, VerifyRootChainInput, VerifyStatus, pinned_trust_anchor,
     verify_artifact_digest, verify_metadata, verify_root_chain,
 };
 use serde::de::{self, Visitor};
@@ -30,6 +30,9 @@ pub const RELEASE_VERIFY_ROOT_CHAIN_OP: &str = "release_verify.verify_root_chain
 
 /// Operation identifier for constant-time verification of a streamed artifact's length and SHA-256.
 pub const RELEASE_VERIFY_ARTIFACT_OP: &str = "release_verify.verify_artifact";
+
+/// Operation identifier for retrieving the compiled-in TUF genesis trust anchor for a channel.
+pub const RELEASE_VERIFY_PINNED_ANCHOR_OP: &str = "release_verify.pinned_anchor";
 
 /// Unsigned 64-bit integer deserialized strictly from a canonical base-10 ASCII string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -455,6 +458,35 @@ pub fn handle_verify_artifact(raw_input: &str) -> Result<Vec<u8>, Status> {
         RELEASE_VERIFY_ARTIFACT_OP,
         RELEASE_VERIFY_RULES_VERSION,
         response,
+    )
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PinnedAnchorRequest {
+    channel: String,
+}
+
+#[derive(Debug, Serialize)]
+struct PinnedAnchorOutput {
+    channel: &'static str,
+    genesis_sha256: &'static str,
+    root_json: &'static str,
+}
+
+/// Handle `release_verify.pinned_anchor` (`rules: 1`).
+pub fn handle_pinned_anchor(raw_input: &str) -> Result<Vec<u8>, Status> {
+    let req: PinnedAnchorRequest = deserialize_json_object(raw_input)?;
+    let channel = Channel::parse(&req.channel).map_err(|_| Status::BadInput)?;
+    let anchor = pinned_trust_anchor(channel);
+    serialize_response(
+        RELEASE_VERIFY_PINNED_ANCHOR_OP,
+        RELEASE_VERIFY_RULES_VERSION,
+        PinnedAnchorOutput {
+            channel: anchor.channel.as_str(),
+            genesis_sha256: anchor.genesis_sha256,
+            root_json: anchor.root_json,
+        },
     )
 }
 

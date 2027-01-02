@@ -114,6 +114,26 @@ To ensure a compromise of the `preview` environment or a freshness-signing step 
    - Opt-in preview builds (or explicit preview check flows) select the `preview` trust anchor, enforce `custom.channel == "preview"`, and MUST store cached TUF state in a separate channel directory (Section 4.2 Step 1).
 5. **No PR code execution with signing secrets:** Consistent with KeePassWM's existing signing workflow boundary (such as Android `modern-ui-sign.yml`), workflows with access to `release` or `preview` environment signing keys MUST NEVER check out or execute untrusted pull-request code.
 
+#### Pinned Genesis Trust Anchors & Canonical CI Secret Names
+
+The verified v1 genesis `1.root.json` files are committed verbatim in `keepasswm-core`, embedded in Layer 1 (`keepasswm-core-release-verify`), and exposed read-only over FFI (`release_verify.pinned_anchor`):
+
+| Channel | GitHub Environment | Pinned Genesis Root Path | Verified Genesis `SHA-256` |
+| :--- | :--- | :--- | :--- |
+| **`stable`** | `release` *(protected branch/tags + mandatory maintainer required reviewers)* | `tuf/stable/1.root.json` | `95a2dc25e69f0c3627c9714ff7a654042e66ec5fa25c68b3f8791e32a1ca8696` |
+| **`preview`** | `preview` *(branch-restricted trusted signing workflow only)* | `tuf/preview/1.root.json` | `cd0397d7c59b32cab1ba32600bf0a02b5bad2f5f0656bbf29010f6a57395c1e3` |
+
+Every operational signing private key MUST be stored strictly as an **environment-scoped** GitHub Actions secret inside the channel's GitHub Environment (`release` for `stable`, `preview` for `preview`, with disjoint key material in each environment)—**NEVER** as a repository-level secret—and referenced strictly via explicit literal `secrets.<NAME>` per job:
+
+| Secret Name | TUF Role | Scheme | Allowed Signing Job |
+| :--- | :--- | :--- | :--- |
+| `TUF_TARGETS_MLDSA_PRIVATE_KEY` | `targets` | `ml-dsa-87/1` | Targets signing job only |
+| `TUF_TARGETS_SLHDSA_PRIVATE_KEY` | `targets` | `kpwm-slh-dsa-shake-256s/1` | Targets signing job only |
+| `TUF_SNAPSHOT_MLDSA_PRIVATE_KEY` | `snapshot` | `ml-dsa-87/1` | Separate freshness signing job only |
+| `TUF_SNAPSHOT_SLHDSA_PRIVATE_KEY` | `snapshot` | `kpwm-slh-dsa-shake-256s/1` | Separate freshness signing job only |
+| `TUF_TIMESTAMP_MLDSA_PRIVATE_KEY` | `timestamp` | `ml-dsa-87/1` | Separate freshness signing job only |
+| `TUF_TIMESTAMP_SLHDSA_PRIVATE_KEY` | `timestamp` | `kpwm-slh-dsa-shake-256s/1` | Separate freshness signing job only |
+
 ---
 
 ## 3. Cryptographic Agility & Metadata Schema
@@ -183,7 +203,7 @@ Platform-specific monotonic build and updater-compatibility enforcement:
   - **Updates:** **BOTH** `custom.monotonic_build > installed_monotonic_build` **AND** `semver(custom.version) > semver(installed_version)` MUST hold for automatic installation (`Verified`). If **both** are equal (`==` on both) on a normal update check (`allow_same_version == false`), the verifier returns an explicit **`UpToDate`** outcome (persisting verified TUF state without re-downloading or reinstalling). If **both** are strictly lower (`<` on both, with no ordering disagreement), the verifier MUST reject with **`VersionDowngrade`**.
   - **Explicit offline re-verification of an installed release (`allow_same_version == true`):** Either **both** are equal (`==` on both) or **both** are strictly greater (`>` on both) return `Verified`.
   - **Disagreement / inversion -> fail closed:** If `custom.monotonic_build` and `custom.version` disagree in ordering (for example, `monotonic_build` increases while `version` decreases or stays equal, or `version` increases while `monotonic_build` decreases or stays equal), the verifier MUST **fail closed and reject** the target with **`VersionInconsistency`**.
-- **Android:** `custom.android_package_id` MUST match the installed package ID (`io.github.wmdanor.keepasswm` or `io.github.wmdanor.keepasswm_nonet`), and `custom.android_version_code` MUST agree in ordering with `(monotonic_build, version)` (`>` on updates, `==` when up-to-date or re-verifying; preventing cross-variant substitution and rollback). Whenever a target's `custom` declares `android_package_id` or `android_version_code` (either or both), the verifier MUST fail closed if the caller omits Android expectations rather than silently skipping Android validation.
+- **Android:** Android targets scope product-line monotonicity by `(repo, platform, artifact_kind, android_package_id)`, and Android fields (`android_package_id`, `android_version_code`) MUST NOT be omitted for a `(repo, platform, artifact_kind)` line that already carries Android entries (and vice versa: non-Android lines MUST NOT mix in Android entries). `custom.android_package_id` MUST match the installed package ID (`io.github.wmdanor.keepasswm` or `io.github.wmdanor.keepasswm_nonet`), and `custom.android_version_code` MUST agree in ordering with `(monotonic_build, version)` (`>` on updates, `==` when up-to-date or re-verifying; preventing cross-variant substitution and rollback). Whenever a target's `custom` declares `android_package_id` or `android_version_code` (either or both), the verifier MUST fail closed if the caller omits Android expectations rather than silently skipping Android validation.
 - **Desktop / Sync Server / Extension:** `custom.repo`, `custom.platform`, and `custom.artifact_kind` MUST match the host target (or expected manual verification target for Extension), enforcing the strict `monotonic_build` + `version` rules above.
 - **Minimum updater version (`custom.min_updater_version`):** Optional SemVer string (or `null` when unconstrained). If present and non-null, the verifier MUST parse it strictly as SemVer (hard-rejecting malformed values) and compare the currently running app/updater version against `custom.min_updater_version`. If `installed_version < custom.min_updater_version`, the verifier MUST refuse automatic installation and return an explicit **`ManualUpdateRequired`** status (with the required minimum version so the UI can direct the user to a manual update) rather than silently ignoring the field.
 
