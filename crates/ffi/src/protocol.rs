@@ -157,6 +157,18 @@ static SUPPORTED_OPERATIONS: &[OperationInfo] = &[
         op: crate::sync::SYNC_VALIDATE_KDBX_HEADER_OP,
         rules: &[crate::sync::SYNC_PROTOCOL_RULES_VERSION],
     },
+    OperationInfo {
+        op: crate::release_verify::RELEASE_VERIFY_METADATA_OP,
+        rules: &[crate::release_verify::RELEASE_VERIFY_RULES_VERSION],
+    },
+    OperationInfo {
+        op: crate::release_verify::RELEASE_VERIFY_ROOT_CHAIN_OP,
+        rules: &[crate::release_verify::RELEASE_VERIFY_RULES_VERSION],
+    },
+    OperationInfo {
+        op: crate::release_verify::RELEASE_VERIFY_ARTIFACT_OP,
+        rules: &[crate::release_verify::RELEASE_VERIFY_RULES_VERSION],
+    },
 ];
 
 #[derive(Debug, Deserialize)]
@@ -231,6 +243,18 @@ pub fn dispatch_json(input_bytes: &[u8]) -> Result<Vec<u8>, Status> {
         (crate::sync::SYNC_VALIDATE_KDBX_HEADER_OP, crate::sync::SYNC_PROTOCOL_RULES_VERSION) => {
             crate::sync::handle_validate_kdbx_header(envelope.input.get())
         }
+        (
+            crate::release_verify::RELEASE_VERIFY_METADATA_OP,
+            crate::release_verify::RELEASE_VERIFY_RULES_VERSION,
+        ) => crate::release_verify::handle_verify_metadata(envelope.input.get()),
+        (
+            crate::release_verify::RELEASE_VERIFY_ROOT_CHAIN_OP,
+            crate::release_verify::RELEASE_VERIFY_RULES_VERSION,
+        ) => crate::release_verify::handle_verify_root_chain(envelope.input.get()),
+        (
+            crate::release_verify::RELEASE_VERIFY_ARTIFACT_OP,
+            crate::release_verify::RELEASE_VERIFY_RULES_VERSION,
+        ) => crate::release_verify::handle_verify_artifact(envelope.input.get()),
         _ => Err(Status::UnknownOp),
     }
 }

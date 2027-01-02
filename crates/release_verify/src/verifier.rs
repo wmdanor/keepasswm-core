@@ -1,0 +1,684 @@
+use std::cmp::Ordering;
+
+use crate::crypto::verify_role_signatures;
+use crate::error::VerifyError;
+use crate::metadata::{
+    ParsedRoot, ParsedSnapshot, ParsedTargets, ParsedTimestamp, parse_root_metadata,
+    parse_snapshot_metadata, parse_target_custom, parse_targets_metadata, parse_timestamp_metadata,
+};
+use crate::types::{
+    ChannelState, MAX_ROOT_ROTATIONS, MAX_SNAPSHOT_BYTES, MAX_TARGETS_BYTES, Sha256Hex, TargetPath,
+    TufVersion, VerifiedRootChain, VerifiedTarget, VerifyMetadataInput, VerifyMetadataOutput,
+    VerifyRootChainInput, VerifyStatus,
+};
+
+/// Execute the full deterministic TUF v1.0.37 + Dual-Family PQ verification pipeline
+/// (`rules/release-signing.md` Section 4.2, Steps 1–6).
+///
+/// Pure and I/O-free: caller supplies `now_utc`, embedded root anchor, optional cached per-channel
+/// state, and fetched metadata payloads. Callers MUST atomically persist `output.next_state`
+/// strictly before downloading, verifying, or installing any artifact.
+///
+/// # Errors
+/// Fails closed with the exact [`VerifyError`] variant on any signature, dual-family, expiry,
+/// rollback, path, channel, metadata, or anti-downgrade violation.
+pub fn verify_metadata(input: &VerifyMetadataInput) -> Result<VerifyMetadataOutput, VerifyError> {
+    // Step 1: Load and verify embedded Root anchor, validate genesis binding, and establish K.
+    let embedded_root = parse_and_self_verify_root(&input.embedded_root_json)?;
+    verify_genesis_if_v1(
+        &embedded_root,
+        &input.embedded_root_json,
+        &input.embedded_genesis_sha256,
+    )?;
+
+    let (
+        mut current_root,
+        mut current_root_raw,
+        mut cached_ts_raw,
+        mut cached_snap_raw,
+        mut cached_targets_raw,
+    ) = bootstrap_root_state(input, embedded_root)?;
+
+    // Step 2: Process sequential Root rotations K+1 .. N with atomic operational cache clearing.
+    if input.fetched_root_updates.len() > MAX_ROOT_ROTATIONS {
+        return Err(VerifyError::TooManyRootRotations);
+    }
+    for next_root_raw in &input.fetched_root_updates {
+        let expected_version = current_root.version.checked_next()?;
+        let next_root = parse_root_metadata(next_root_raw)?;
+        if next_root.version != expected_version {
+            return Err(VerifyError::RootVersionGap);
+        }
+        verify_role_signatures(
+            &next_root.canonical_signed,
+            &next_root.signatures,
+            &current_root.root_role,
+            &current_root.keys,
+        )?;
+        verify_role_signatures(
+            &next_root.canonical_signed,
+            &next_root.signatures,
+            &next_root.root_role,
+            &next_root.keys,
+        )?;
+        invalidate_caches_on_root_change(
+            &current_root,
+            &next_root,
+            &mut cached_ts_raw,
+            &mut cached_snap_raw,
+            &mut cached_targets_raw,
+        );
+        current_root = next_root;
+        current_root_raw.clone_from(next_root_raw);
+    }
+
+    // Unconditional final Root expiry check (executes even when N == K with zero rotations).
+    if current_root.expires <= input.now_utc {
+        return Err(VerifyError::RootExpired);
+    }
+
+    // Step 3: Verify Timestamp (including equal-version retention + unconditional expiry check).
+    let (active_ts, active_ts_raw, trusted_cached_snap) = verify_timestamp_step(
+        &current_root,
+        &input.fetched_timestamp_json,
+        cached_ts_raw.as_deref(),
+        cached_snap_raw.as_deref(),
+        input.now_utc,
+    )?;
+
+    // Step 4: Verify Snapshot (expiry-checked cache reuse or fetched + fast-forward-safe floor).
+    let (active_snap, active_snap_raw) = verify_snapshot_step(
+        &current_root,
+        &active_ts,
+        trusted_cached_snap,
+        cached_snap_raw.as_deref(),
+        input.fetched_snapshot_json.as_deref(),
+        input.now_utc,
+    )?;
+
+    // Step 5: Verify Targets (expiry-checked cache reuse or fetched; reject v1 delegations).
+    let (active_targets, active_targets_raw) = verify_targets_step(
+        &current_root,
+        &active_snap,
+        cached_targets_raw.as_deref(),
+        input.fetched_targets_json.as_deref(),
+        input.now_utc,
+    )?;
+
+    let next_state = ChannelState {
+        genesis_sha256: input.embedded_genesis_sha256,
+        root_json: current_root_raw,
+        timestamp_json: Some(active_ts_raw),
+        snapshot_json: Some(active_snap_raw),
+        targets_json: Some(active_targets_raw),
+    };
+
+    // Step 6: Validate target path, channel, platform, min_updater_version, and monotonic build.
+    let status = verify_target_selection_step(input, &active_targets)?;
+
+    Ok(VerifyMetadataOutput {
+        status,
+        next_state,
+        root_version: current_root.version,
+        timestamp_version: active_ts.version,
+        snapshot_version: active_snap.version,
+        targets_version: active_targets.version,
+    })
+}
+
+/// Verify a complete Root rotation chain (`1.root.json -> 2.root.json -> ... -> N.root.json`).
+///
+/// Intended for build-time / CI validation of an embedded newest Root against the channel's
+/// pinned genesis `1.root.json` digest.
+///
+/// # Errors
+/// Fails closed if `1.root.json` does not match `expected_genesis_sha256`, any chain step fails
+/// dual-family old+new root verification or version continuity, or `root(N)` is expired.
+pub fn verify_root_chain(input: &VerifyRootChainInput) -> Result<VerifiedRootChain, VerifyError> {
+    if input.root_updates.len() > MAX_ROOT_ROTATIONS {
+        return Err(VerifyError::TooManyRootRotations);
+    }
+
+    let genesis = parse_and_self_verify_root(&input.genesis_root_json)?;
+    if genesis.version != TufVersion::new(1)? {
+        return Err(VerifyError::RootVersionGap);
+    }
+    let computed_genesis = Sha256Hex::digest_bytes(input.genesis_root_json.as_bytes());
+    if !computed_genesis.ct_eq(&input.expected_genesis_sha256) {
+        return Err(VerifyError::InvalidInput);
+    }
+
+    let mut current = genesis;
+    for next_raw in &input.root_updates {
+        let expected_ver = current.version.checked_next()?;
+        let next = parse_root_metadata(next_raw)?;
+        if next.version != expected_ver {
+            return Err(VerifyError::RootVersionGap);
+        }
+        verify_role_signatures(
+            &next.canonical_signed,
+            &next.signatures,
+            &current.root_role,
+            &current.keys,
+        )?;
+        verify_role_signatures(
+            &next.canonical_signed,
+            &next.signatures,
+            &next.root_role,
+            &next.keys,
+        )?;
+        current = next;
+    }
+
+    if current.expires <= input.now_utc {
+        return Err(VerifyError::RootExpired);
+    }
+
+    Ok(VerifiedRootChain {
+        genesis_sha256: input.expected_genesis_sha256,
+        final_version: current.version,
+        final_expires_utc: current.expires,
+    })
+}
+
+/// Pure constant-time verification of a streamed artifact's exact byte length and SHA-256 digest
+/// (`rules/release-signing.md` Section 4.2 Step 7).
+///
+/// # Errors
+/// Returns [`VerifyError::ArtifactLengthMismatch`] or [`VerifyError::ArtifactDigestMismatch`].
+pub fn verify_artifact_digest(
+    expected_length: u64,
+    expected_sha256: &Sha256Hex,
+    actual_length: u64,
+    actual_sha256: &Sha256Hex,
+) -> Result<(), VerifyError> {
+    if actual_length != expected_length {
+        return Err(VerifyError::ArtifactLengthMismatch);
+    }
+    if !actual_sha256.ct_eq(expected_sha256) {
+        return Err(VerifyError::ArtifactDigestMismatch);
+    }
+    Ok(())
+}
+
+/// Pure verification of in-memory artifact bytes against verified target length and SHA-256 digest.
+///
+/// # Errors
+/// Returns [`VerifyError::ArtifactLengthMismatch`] or [`VerifyError::ArtifactDigestMismatch`].
+pub fn verify_artifact_bytes(
+    expected_length: u64,
+    expected_sha256: &Sha256Hex,
+    artifact_bytes: &[u8],
+) -> Result<(), VerifyError> {
+    let actual_length =
+        u64::try_from(artifact_bytes.len()).map_err(|_| VerifyError::ArtifactLengthMismatch)?;
+    let actual_sha256 = Sha256Hex::digest_bytes(artifact_bytes);
+    verify_artifact_digest(
+        expected_length,
+        expected_sha256,
+        actual_length,
+        &actual_sha256,
+    )
+}
+
+fn parse_and_self_verify_root(raw_json: &str) -> Result<ParsedRoot, VerifyError> {
+    let root = parse_root_metadata(raw_json)?;
+    verify_role_signatures(
+        &root.canonical_signed,
+        &root.signatures,
+        &root.root_role,
+        &root.keys,
+    )?;
+    Ok(root)
+}
+
+fn verify_genesis_if_v1(
+    root: &ParsedRoot,
+    raw_json: &str,
+    expected_genesis_sha256: &Sha256Hex,
+) -> Result<(), VerifyError> {
+    if root.version.get() == 1 {
+        let computed = Sha256Hex::digest_bytes(raw_json.as_bytes());
+        if !computed.ct_eq(expected_genesis_sha256) {
+            return Err(VerifyError::InvalidInput);
+        }
+    }
+    Ok(())
+}
+
+type BootstrappedState = (
+    ParsedRoot,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+fn bootstrap_root_state(
+    input: &VerifyMetadataInput,
+    embedded_root: ParsedRoot,
+) -> Result<BootstrappedState, VerifyError> {
+    let Some(cached) = &input.cached_state else {
+        return Ok((
+            embedded_root,
+            input.embedded_root_json.clone(),
+            None,
+            None,
+            None,
+        ));
+    };
+
+    // Subcase C2 / genesis mismatch: wipe all cached state and bootstrap from embedded_root.
+    if !cached.genesis_sha256.ct_eq(&input.embedded_genesis_sha256) {
+        return Ok((
+            embedded_root,
+            input.embedded_root_json.clone(),
+            None,
+            None,
+            None,
+        ));
+    }
+
+    let cached_root = parse_and_self_verify_root(&cached.root_json)?;
+    verify_genesis_if_v1(
+        &cached_root,
+        &cached.root_json,
+        &input.embedded_genesis_sha256,
+    )?;
+
+    let mut ts_raw = cached.timestamp_json.clone();
+    let mut snap_raw = cached.snapshot_json.clone();
+    let mut targets_raw = cached.targets_json.clone();
+
+    if embedded_root.version > cached_root.version {
+        invalidate_caches_on_root_change(
+            &cached_root,
+            &embedded_root,
+            &mut ts_raw,
+            &mut snap_raw,
+            &mut targets_raw,
+        );
+        Ok((
+            embedded_root,
+            input.embedded_root_json.clone(),
+            ts_raw,
+            snap_raw,
+            targets_raw,
+        ))
+    } else {
+        Ok((
+            cached_root,
+            cached.root_json.clone(),
+            ts_raw,
+            snap_raw,
+            targets_raw,
+        ))
+    }
+}
+
+fn invalidate_caches_on_root_change(
+    old_root: &ParsedRoot,
+    new_root: &ParsedRoot,
+    cached_ts: &mut Option<String>,
+    cached_snap: &mut Option<String>,
+    cached_targets: &mut Option<String>,
+) {
+    // TUF v1.0.37 §5.3.11: if timestamp or snapshot keyids or threshold changed,
+    // atomically clear cached timestamp, snapshot, and targets metadata.
+    if old_root.timestamp_role != new_root.timestamp_role
+        || old_root.snapshot_role != new_root.snapshot_role
+    {
+        *cached_ts = None;
+        *cached_snap = None;
+        *cached_targets = None;
+    } else if old_root.targets_role != new_root.targets_role {
+        *cached_targets = None;
+    }
+}
+
+fn verify_timestamp_step(
+    current_root: &ParsedRoot,
+    fetched_timestamp_json: &str,
+    cached_ts_raw: Option<&str>,
+    cached_snap_raw: Option<&str>,
+    now_utc: crate::types::UnixSeconds,
+) -> Result<(ParsedTimestamp, String, Option<ParsedSnapshot>), VerifyError> {
+    let new_ts = parse_timestamp_metadata(fetched_timestamp_json)?;
+    verify_role_signatures(
+        &new_ts.canonical_signed,
+        &new_ts.signatures,
+        &current_root.timestamp_role,
+        &current_root.keys,
+    )?;
+
+    let (active_ts, active_ts_raw) = if let Some(raw_cached_ts) = cached_ts_raw {
+        let cached_ts = parse_timestamp_metadata(raw_cached_ts)?;
+        verify_role_signatures(
+            &cached_ts.canonical_signed,
+            &cached_ts.signatures,
+            &current_root.timestamp_role,
+            &current_root.keys,
+        )?;
+        match new_ts.version.cmp(&cached_ts.version) {
+            Ordering::Less => return Err(VerifyError::TimestampRollback),
+            Ordering::Equal => (cached_ts, raw_cached_ts.to_owned()),
+            Ordering::Greater => {
+                if new_ts.snapshot_meta.version < cached_ts.snapshot_meta.version {
+                    return Err(VerifyError::SnapshotRollback);
+                }
+                (new_ts, fetched_timestamp_json.to_owned())
+            }
+        }
+    } else {
+        (new_ts, fetched_timestamp_json.to_owned())
+    };
+
+    // Unconditional freshness check (for BOTH new and retained equal-version active_timestamp).
+    if active_ts.expires <= now_utc {
+        return Err(VerifyError::TimestampExpired);
+    }
+
+    // If a trusted cached snapshot survived Step 1/2, verify it and check timestamp floor against it.
+    let trusted_cached_snap = if let Some(raw_cached_snap) = cached_snap_raw {
+        let snap = parse_snapshot_metadata(raw_cached_snap)?;
+        verify_role_signatures(
+            &snap.canonical_signed,
+            &snap.signatures,
+            &current_root.snapshot_role,
+            &current_root.keys,
+        )?;
+        if active_ts.snapshot_meta.version < snap.version {
+            return Err(VerifyError::SnapshotRollback);
+        }
+        Some(snap)
+    } else {
+        None
+    };
+
+    Ok((active_ts, active_ts_raw, trusted_cached_snap))
+}
+
+fn verify_snapshot_step(
+    current_root: &ParsedRoot,
+    active_ts: &ParsedTimestamp,
+    trusted_cached_snap: Option<ParsedSnapshot>,
+    cached_snap_raw: Option<&str>,
+    fetched_snapshot_json: Option<&str>,
+    now_utc: crate::types::UnixSeconds,
+) -> Result<(ParsedSnapshot, String), VerifyError> {
+    let expected = active_ts.snapshot_meta;
+
+    // Expiry-checked cached snapshot reuse.
+    if let (Some(cached_snap), Some(raw_cached)) = (&trusted_cached_snap, cached_snap_raw) {
+        let cached_len_matches = u64::try_from(raw_cached.len()).ok() == Some(expected.length);
+        let cached_hash_matches =
+            Sha256Hex::digest_bytes(raw_cached.as_bytes()).ct_eq(&expected.sha256);
+        if cached_snap.version == expected.version && cached_len_matches && cached_hash_matches {
+            if cached_snap.expires <= now_utc {
+                return Err(VerifyError::SnapshotExpired);
+            }
+            return Ok((cached_snap.clone(), raw_cached.to_owned()));
+        }
+    }
+
+    let raw_fetched = fetched_snapshot_json.ok_or(VerifyError::SnapshotMetaMissing)?;
+    if raw_fetched.len() > MAX_SNAPSHOT_BYTES {
+        return Err(VerifyError::OversizedMetadata);
+    }
+    let actual_len =
+        u64::try_from(raw_fetched.len()).map_err(|_| VerifyError::SnapshotLengthMismatch)?;
+    if actual_len != expected.length {
+        return Err(VerifyError::SnapshotLengthMismatch);
+    }
+    if !Sha256Hex::digest_bytes(raw_fetched.as_bytes()).ct_eq(&expected.sha256) {
+        return Err(VerifyError::SnapshotDigestMismatch);
+    }
+
+    let new_snap = parse_snapshot_metadata(raw_fetched)?;
+    if new_snap.version != expected.version {
+        return Err(VerifyError::SnapshotRollback);
+    }
+    verify_role_signatures(
+        &new_snap.canonical_signed,
+        &new_snap.signatures,
+        &current_root.snapshot_role,
+        &current_root.keys,
+    )?;
+
+    // Fast-forward-safe targets rollback check strictly from cached_snapshot.meta["targets.json"].
+    // (`new_snap.version == expected.version >= cached_snap.version` is already guaranteed above.)
+    if let Some(cached_snap) = trusted_cached_snap
+        && new_snap.targets_meta.version < cached_snap.targets_meta.version
+    {
+        return Err(VerifyError::TargetsRollback);
+    }
+
+    if new_snap.expires <= now_utc {
+        return Err(VerifyError::SnapshotExpired);
+    }
+
+    Ok((new_snap, raw_fetched.to_owned()))
+}
+
+fn verify_targets_step(
+    current_root: &ParsedRoot,
+    active_snap: &ParsedSnapshot,
+    cached_targets_raw: Option<&str>,
+    fetched_targets_json: Option<&str>,
+    now_utc: crate::types::UnixSeconds,
+) -> Result<(ParsedTargets, String), VerifyError> {
+    let expected = active_snap.targets_meta;
+
+    // Expiry-checked cached targets reuse when raw bytes match expected length & SHA-256.
+    if let Some(raw_cached) = cached_targets_raw
+        && u64::try_from(raw_cached.len()).ok() == Some(expected.length)
+        && Sha256Hex::digest_bytes(raw_cached.as_bytes()).ct_eq(&expected.sha256)
+    {
+        let cached_targets = parse_targets_metadata(raw_cached)?;
+        if cached_targets.version != expected.version {
+            return Err(VerifyError::TargetsRollback);
+        }
+        verify_role_signatures(
+            &cached_targets.canonical_signed,
+            &cached_targets.signatures,
+            &current_root.targets_role,
+            &current_root.keys,
+        )?;
+        if cached_targets.expires <= now_utc {
+            return Err(VerifyError::TargetsExpired);
+        }
+        return Ok((cached_targets, raw_cached.to_owned()));
+    }
+
+    let raw_fetched = fetched_targets_json.ok_or(VerifyError::TargetsMetaMissing)?;
+    if raw_fetched.len() > MAX_TARGETS_BYTES {
+        return Err(VerifyError::OversizedMetadata);
+    }
+    let actual_len =
+        u64::try_from(raw_fetched.len()).map_err(|_| VerifyError::TargetsLengthMismatch)?;
+    if actual_len != expected.length {
+        return Err(VerifyError::TargetsLengthMismatch);
+    }
+    if !Sha256Hex::digest_bytes(raw_fetched.as_bytes()).ct_eq(&expected.sha256) {
+        return Err(VerifyError::TargetsDigestMismatch);
+    }
+
+    let new_targets = parse_targets_metadata(raw_fetched)?;
+    if new_targets.version != expected.version {
+        return Err(VerifyError::TargetsRollback);
+    }
+    verify_role_signatures(
+        &new_targets.canonical_signed,
+        &new_targets.signatures,
+        &current_root.targets_role,
+        &current_root.keys,
+    )?;
+    if new_targets.expires <= now_utc {
+        return Err(VerifyError::TargetsExpired);
+    }
+
+    Ok((new_targets, raw_fetched.to_owned()))
+}
+
+fn verify_target_selection_step(
+    input: &VerifyMetadataInput,
+    active_targets: &ParsedTargets,
+) -> Result<VerifyStatus, VerifyError> {
+    let exp = &input.expected_target;
+    if exp.repo.is_empty() || exp.platform.is_empty() || exp.artifact_kind.is_empty() {
+        return Err(VerifyError::InvalidInput);
+    }
+
+    let validated_path = TargetPath::parse_for_client(&exp.target_path, input.channel, &exp.repo)?;
+    let entry = active_targets
+        .targets
+        .get(validated_path.as_str())
+        .ok_or(VerifyError::TargetNotFound)?;
+
+    let custom = parse_target_custom(entry.custom.as_ref())?;
+    if custom.channel != input.channel {
+        return Err(VerifyError::ChannelMismatch);
+    }
+    if custom.repo != exp.repo
+        || custom.platform != exp.platform
+        || custom.artifact_kind != exp.artifact_kind
+    {
+        return Err(VerifyError::TargetMetadataMismatch);
+    }
+
+    let installed_semver =
+        semver::Version::parse(&exp.installed_version).map_err(|_| VerifyError::InvalidSemver)?;
+    let target_semver =
+        semver::Version::parse(&custom.version).map_err(|_| VerifyError::InvalidSemver)?;
+
+    if let Some(min_updater_str) = &custom.min_updater_version {
+        let min_updater_semver =
+            semver::Version::parse(min_updater_str).map_err(|_| VerifyError::InvalidSemver)?;
+        if installed_semver < min_updater_semver {
+            return Ok(VerifyStatus::ManualUpdateRequired {
+                min_updater_version: min_updater_str.clone(),
+                target_version: custom.version,
+            });
+        }
+    }
+
+    // Enforce strict agreement between `custom.monotonic_build` and `custom.version`.
+    let build_cmp = custom.monotonic_build.cmp(&exp.installed_monotonic_build);
+    let semver_cmp = target_semver.cmp(&installed_semver);
+    if build_cmp != semver_cmp {
+        return Err(VerifyError::VersionInconsistency);
+    }
+    match semver_cmp {
+        Ordering::Less => return Err(VerifyError::VersionDowngrade),
+        Ordering::Equal if !exp.allow_same_version => return Err(VerifyError::VersionDowngrade),
+        Ordering::Equal | Ordering::Greater => {}
+    }
+
+    // Android package ID and monotonic versionCode enforcement when requested by caller.
+    verify_android_target_fields(
+        exp.android_package_id.as_deref(),
+        exp.installed_android_version_code,
+        custom.android_package_id.as_deref(),
+        custom.android_version_code,
+        semver_cmp,
+    )?;
+
+    Ok(VerifyStatus::Verified(VerifiedTarget {
+        target_path: validated_path.as_str().to_owned(),
+        length: entry.length,
+        sha256: entry.sha256,
+        channel: custom.channel,
+        repo: custom.repo,
+        platform: custom.platform,
+        artifact_kind: custom.artifact_kind,
+        version: custom.version,
+        monotonic_build: custom.monotonic_build,
+        min_updater_version: custom.min_updater_version,
+        android_package_id: custom.android_package_id,
+        android_version_code: custom.android_version_code,
+    }))
+}
+
+fn verify_android_target_fields(
+    expected_pkg: Option<&str>,
+    installed_code: Option<u64>,
+    target_pkg: Option<&str>,
+    target_code: Option<u64>,
+    expected_order: Ordering,
+) -> Result<(), VerifyError> {
+    match (expected_pkg, installed_code) {
+        (None, None) => Ok(()),
+        (Some(exp_pkg), Some(inst_code)) => {
+            if exp_pkg.is_empty() || inst_code == 0 {
+                return Err(VerifyError::InvalidInput);
+            }
+            let (Some(tgt_pkg), Some(tgt_code)) = (target_pkg, target_code) else {
+                return Err(VerifyError::TargetMetadataMismatch);
+            };
+            if tgt_pkg != exp_pkg {
+                return Err(VerifyError::TargetMetadataMismatch);
+            }
+            let code_cmp = tgt_code.cmp(&inst_code);
+            if code_cmp != expected_order {
+                return match code_cmp {
+                    Ordering::Less => Err(VerifyError::VersionDowngrade),
+                    Ordering::Equal | Ordering::Greater => Err(VerifyError::VersionInconsistency),
+                };
+            }
+            Ok(())
+        }
+        (Some(_), None) | (None, Some(_)) => Err(VerifyError::InvalidInput),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use super::*;
+    use crate::metadata::RoleSpec;
+    use crate::types::{KeyId, UnixSeconds};
+
+    fn dummy_root(ts_byte: u8, snap_byte: u8, tgt_byte: u8) -> ParsedRoot {
+        let mk_role = |b: u8| RoleSpec {
+            keyids: BTreeSet::from([KeyId::parse(&format!("{b:02x}").repeat(32)).unwrap()]),
+            threshold: 2,
+        };
+        ParsedRoot {
+            canonical_signed: Vec::new(),
+            signatures: Vec::new(),
+            version: TufVersion::new(1).unwrap(),
+            expires: UnixSeconds::new(2_000_000_000),
+            keys: BTreeMap::new(),
+            root_role: mk_role(0x01),
+            timestamp_role: mk_role(ts_byte),
+            snapshot_role: mk_role(snap_byte),
+            targets_role: mk_role(tgt_byte),
+        }
+    }
+
+    #[test]
+    fn invalidate_caches_on_root_change_covers_all_four_role_combinations() {
+        let base = dummy_root(0x10, 0x20, 0x30);
+
+        let ts_changed = dummy_root(0x11, 0x20, 0x30);
+        let (mut ts, mut snap, mut tgt) = (Some("t".into()), Some("s".into()), Some("g".into()));
+        invalidate_caches_on_root_change(&base, &ts_changed, &mut ts, &mut snap, &mut tgt);
+        assert!(ts.is_none() && snap.is_none() && tgt.is_none());
+
+        let snap_changed = dummy_root(0x10, 0x21, 0x30);
+        let (mut ts, mut snap, mut tgt) = (Some("t".into()), Some("s".into()), Some("g".into()));
+        invalidate_caches_on_root_change(&base, &snap_changed, &mut ts, &mut snap, &mut tgt);
+        assert!(ts.is_none() && snap.is_none() && tgt.is_none());
+
+        let tgt_changed = dummy_root(0x10, 0x20, 0x31);
+        let (mut ts, mut snap, mut tgt) = (Some("t".into()), Some("s".into()), Some("g".into()));
+        invalidate_caches_on_root_change(&base, &tgt_changed, &mut ts, &mut snap, &mut tgt);
+        assert!(ts.is_some() && snap.is_some() && tgt.is_none());
+
+        let same = dummy_root(0x10, 0x20, 0x30);
+        let (mut ts, mut snap, mut tgt) = (Some("t".into()), Some("s".into()), Some("g".into()));
+        invalidate_caches_on_root_change(&base, &same, &mut ts, &mut snap, &mut tgt);
+        assert!(ts.is_some() && snap.is_some() && tgt.is_some());
+    }
+}

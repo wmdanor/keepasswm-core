@@ -40,10 +40,14 @@ typedef int32_t kpwm_status_t;
  *   - "sync.decode_server_frame"   : Decode a base64 length-prefixed kpwm-sync-v1 ServerFrame
  *   - "sync.validate_vault_name"   : Validate a kpwm-sync-v1 flat .kdbx vault filename
  *   - "sync.validate_kdbx_header"  : Validate leading KDBX binary magic header bytes (base64)
+ *   - "release_verify.verify_metadata"   : TUF v1.0.37 dual-family PQ release metadata verifier
+ *   - "release_verify.verify_root_chain" : Sequential TUF Root rotation chain verifier
+ *   - "release_verify.verify_artifact"   : Constant-time artifact length + SHA-256 verifier
  *
- * For all sync.* operations, 64-bit integers (u64/i64) are passed and returned as canonical
- * base-10 ASCII strings to preserve exact precision across all JSON runtimes, binary buffers use
- * strict RFC 4648 standard Base64, and SHA-256 digests use 64-char lowercase ASCII hex.
+ * For all sync.* and release_verify.* operations, 64-bit integers (u64/i64) are passed and
+ * returned as canonical base-10 ASCII strings to preserve exact precision across all JSON
+ * runtimes, binary buffers use strict RFC 4648 standard Base64, and SHA-256 digests use
+ * 64-char lowercase ASCII hex.
  *
  * Parameters:
  *   input_ptr - Pointer to UTF-8 JSON request bytes (must be non-NULL).

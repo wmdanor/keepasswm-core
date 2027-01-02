@@ -41,7 +41,10 @@ int main(void) {
         !assert_contains(out_ptr, out_len, "\"sync.decode_server_payload\"") ||
         !assert_contains(out_ptr, out_len, "\"sync.decode_server_frame\"") ||
         !assert_contains(out_ptr, out_len, "\"sync.validate_vault_name\"") ||
-        !assert_contains(out_ptr, out_len, "\"sync.validate_kdbx_header\"")) {
+        !assert_contains(out_ptr, out_len, "\"sync.validate_kdbx_header\"") ||
+        !assert_contains(out_ptr, out_len, "\"release_verify.verify_metadata\"") ||
+        !assert_contains(out_ptr, out_len, "\"release_verify.verify_root_chain\"") ||
+        !assert_contains(out_ptr, out_len, "\"release_verify.verify_artifact\"")) {
         fprintf(stderr, "kpwm_core_version missing expected operations\n");
         (void)kpwm_core_free(out_ptr, out_len);
         return 1;
@@ -327,6 +330,40 @@ int main(void) {
         fprintf(stderr, "sync.validate_kdbx_header bad base64 check failed: status=%d\n", status);
         return 1;
     }
+
+    /* 13. release_verify.verify_artifact (valid match & length mismatch) */
+    const char *rv_ok =
+        "{\"op\":\"release_verify.verify_artifact\",\"rules\":1,\"input\":{"
+        "\"expected_length\":\"4096\","
+        "\"expected_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\","
+        "\"actual_length\":\"4096\","
+        "\"actual_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}";
+    out_ptr = NULL;
+    out_len = 0;
+    status = kpwm_core_call((const uint8_t *)rv_ok, strlen(rv_ok), &out_ptr, &out_len);
+    if (status != KPWM_STATUS_OK || !assert_contains(out_ptr, out_len, "\"ok\":true")) {
+        fprintf(stderr, "release_verify.verify_artifact valid check failed\n");
+        (void)kpwm_core_free(out_ptr, out_len);
+        return 1;
+    }
+    (void)kpwm_core_free(out_ptr, out_len);
+
+    const char *rv_bad =
+        "{\"op\":\"release_verify.verify_artifact\",\"rules\":1,\"input\":{"
+        "\"expected_length\":\"4096\","
+        "\"expected_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\","
+        "\"actual_length\":\"4095\","
+        "\"actual_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}";
+    out_ptr = NULL;
+    out_len = 0;
+    status = kpwm_core_call((const uint8_t *)rv_bad, strlen(rv_bad), &out_ptr, &out_len);
+    if (status != KPWM_STATUS_OK || !assert_contains(out_ptr, out_len, "\"ok\":false") ||
+        !assert_contains(out_ptr, out_len, "\"artifact_length_mismatch\"")) {
+        fprintf(stderr, "release_verify.verify_artifact mismatch check failed\n");
+        (void)kpwm_core_free(out_ptr, out_len);
+        return 1;
+    }
+    (void)kpwm_core_free(out_ptr, out_len);
 
     printf("C/C++ FFI smoke test passed.\n");
     return 0;

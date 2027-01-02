@@ -27,6 +27,59 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 CASES_DIR = REPO_ROOT / "cases" / "merge"
 METADATA_CASES_DIR = REPO_ROOT / "cases" / "merge_metadata"
 SYNC_PROTOCOL_CASES_DIR = REPO_ROOT / "cases" / "sync-protocol"
+RELEASE_VERIFY_CASES_DIR = REPO_ROOT / "cases" / "release_verify"
+
+RELEASE_VERIFY_ERRORS = frozenset(
+    {
+        "oversized_metadata",
+        "invalid_utf8",
+        "bom_not_allowed",
+        "malformed_json",
+        "duplicate_json_key",
+        "float_not_allowed",
+        "invalid_metadata_envelope",
+        "unsupported_spec_version",
+        "metadata_type_mismatch",
+        "invalid_timestamp_format",
+        "invalid_version_number",
+        "consistent_snapshot_required",
+        "invalid_key_id",
+        "key_id_mismatch",
+        "invalid_public_key",
+        "unsupported_key_scheme",
+        "duplicate_signature_key_id",
+        "invalid_signature_format",
+        "insufficient_role_threshold",
+        "dual_family_required",
+        "too_many_root_rotations",
+        "root_version_gap",
+        "root_expired",
+        "timestamp_rollback",
+        "timestamp_expired",
+        "snapshot_rollback",
+        "snapshot_expired",
+        "snapshot_meta_missing",
+        "snapshot_length_mismatch",
+        "snapshot_digest_mismatch",
+        "targets_rollback",
+        "targets_expired",
+        "targets_meta_missing",
+        "targets_length_mismatch",
+        "targets_digest_mismatch",
+        "delegations_not_allowed",
+        "invalid_target_path",
+        "target_not_found",
+        "channel_mismatch",
+        "target_metadata_mismatch",
+        "invalid_semver",
+        "version_downgrade",
+        "version_inconsistency",
+        "invalid_digest",
+        "artifact_length_mismatch",
+        "artifact_digest_mismatch",
+        "invalid_input",
+    }
+)
 
 HEX32_RE = re.compile(r"\A[0-9a-f]{32}\Z")
 HEX64_RE = re.compile(r"\A[0-9a-f]{64}\Z")
@@ -1575,6 +1628,348 @@ def validate_metadata_cases() -> tuple[int, int, int]:
     return digest_count, merge_count, bad_count
 
 
+def _olpc_encode_canonical(obj: Any) -> bytes:
+    """Reference OLPC Canonical JSON encoder (matches securesystemslib.formats.encode_canonical)."""
+    if obj is None:
+        return b"null"
+    if isinstance(obj, bool):
+        return b"true" if obj else b"false"
+    if isinstance(obj, int):
+        return str(obj).encode("utf-8")
+    if isinstance(obj, str):
+        escaped = obj.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{escaped}"'.encode("utf-8")
+    if isinstance(obj, list):
+        return b"[" + b",".join(_olpc_encode_canonical(x) for x in obj) + b"]"
+    if isinstance(obj, dict):
+        items = [
+            _olpc_encode_canonical(k) + b":" + _olpc_encode_canonical(obj[k])
+            for k in sorted(obj.keys())
+        ]
+        return b"{" + b",".join(items) + b"}"
+    raise ValidationError(f"unsupported OLPC canonical JSON value type: {type(obj).__name__}")
+
+
+def _validate_rv_olpc_file(path: Path, data: dict[str, Any]) -> int:
+    _require_exact_keys(
+        data,
+        {"id", "description", "rules", "kind", "canonical_vectors", "strict_parse_rejections"},
+        path.name,
+    )
+    canon_vecs = data["canonical_vectors"]
+    rej_vecs = data["strict_parse_rejections"]
+    if not isinstance(canon_vecs, list) or not canon_vecs:
+        raise ValidationError(f"{path.name}: canonical_vectors must be a non-empty list")
+    if not isinstance(rej_vecs, list) or not rej_vecs:
+        raise ValidationError(f"{path.name}: strict_parse_rejections must be a non-empty list")
+
+    seen: set[str] = set()
+    for i, vec in enumerate(canon_vecs):
+        ctx = f"{path.name}:canonical_vectors[{i}]"
+        if not isinstance(vec, dict):
+            raise ValidationError(f"{ctx}: must be object")
+        _require_exact_keys(
+            vec,
+            {"id", "input_json", "expected_canonical_hex", "expected_sha256", "rfc8259_sha256_differs"},
+            ctx,
+        )
+        vid = vec["id"]
+        if not isinstance(vid, str) or not vid or vid in seen:
+            raise ValidationError(f"{ctx}.id: duplicate or empty vector id {vid!r}")
+        seen.add(vid)
+        if not isinstance(vec["input_json"], str):
+            raise ValidationError(f"{ctx}.input_json: must be string")
+        exp_hex = vec["expected_canonical_hex"]
+        if not isinstance(exp_hex, str) or not EVEN_HEX_RE.match(exp_hex):
+            raise ValidationError(f"{ctx}.expected_canonical_hex: must be lowercase hex")
+        exp_sha = _check_digest(vec["expected_sha256"], f"{ctx}.expected_sha256")
+        if not _is_bool(vec["rfc8259_sha256_differs"]):
+            raise ValidationError(f"{ctx}.rfc8259_sha256_differs: must be bool")
+
+        # Independently verify OLPC Canonical JSON bytes & SHA-256 in Python!
+        parsed = json.loads(vec["input_json"])
+        py_canon = _olpc_encode_canonical(parsed)
+        if py_canon.hex() != exp_hex:
+            raise ValidationError(f"{ctx}: Python OLPC canonical bytes differ from fixture")
+        if hashlib.sha256(py_canon).hexdigest() != exp_sha:
+            raise ValidationError(f"{ctx}: Python OLPC SHA-256 differs from expected_sha256")
+
+    for i, vec in enumerate(rej_vecs):
+        ctx = f"{path.name}:strict_parse_rejections[{i}]"
+        if not isinstance(vec, dict):
+            raise ValidationError(f"{ctx}: must be object")
+        _require_exact_keys(vec, {"id", "raw_hex", "max_bytes", "expected_error"}, ctx)
+        vid = vec["id"]
+        if not isinstance(vid, str) or not vid or vid in seen:
+            raise ValidationError(f"{ctx}.id: duplicate or empty vector id {vid!r}")
+        seen.add(vid)
+        if not isinstance(vec["raw_hex"], str) or not EVEN_HEX_RE.match(vec["raw_hex"]):
+            raise ValidationError(f"{ctx}.raw_hex: must be lowercase hex")
+        if not _is_int(vec["max_bytes"]) or vec["max_bytes"] < 1:
+            raise ValidationError(f"{ctx}.max_bytes: must be positive int")
+        if vec["expected_error"] not in RELEASE_VERIFY_ERRORS:
+            raise ValidationError(f"{ctx}.expected_error: unknown error {vec['expected_error']!r}")
+
+    return len(canon_vecs) + len(rej_vecs)
+
+
+def _validate_rv_paths_artifacts_file(path: Path, data: dict[str, Any]) -> int:
+    _require_exact_keys(
+        data,
+        {"id", "description", "rules", "kind", "target_path_vectors", "artifact_vectors"},
+        path.name,
+    )
+    tp_vecs = data["target_path_vectors"]
+    art_vecs = data["artifact_vectors"]
+    if not isinstance(tp_vecs, list) or not tp_vecs:
+        raise ValidationError(f"{path.name}: target_path_vectors must be non-empty list")
+    if not isinstance(art_vecs, list) or not art_vecs:
+        raise ValidationError(f"{path.name}: artifact_vectors must be non-empty list")
+
+    seen: set[str] = set()
+    for i, vec in enumerate(tp_vecs):
+        ctx = f"{path.name}:target_path_vectors[{i}]"
+        if not isinstance(vec, dict):
+            raise ValidationError(f"{ctx}: must be object")
+        _require_exact_keys(
+            vec, {"id", "path", "channel", "repo", "expected_ok", "expected_error"}, ctx
+        )
+        vid = vec["id"]
+        if not isinstance(vid, str) or not vid or vid in seen:
+            raise ValidationError(f"{ctx}.id: duplicate or empty vector id {vid!r}")
+        seen.add(vid)
+        if vec["channel"] not in ("stable", "preview"):
+            raise ValidationError(f"{ctx}.channel: invalid channel {vec['channel']!r}")
+        if not isinstance(vec["path"], str) or not isinstance(vec["repo"], str):
+            raise ValidationError(f"{ctx}: path and repo must be strings")
+        if not _is_bool(vec["expected_ok"]):
+            raise ValidationError(f"{ctx}.expected_ok: must be bool")
+        err = vec["expected_error"]
+        if vec["expected_ok"]:
+            if err is not None:
+                raise ValidationError(f"{ctx}.expected_error: must be null when expected_ok=true")
+        elif err not in RELEASE_VERIFY_ERRORS:
+            raise ValidationError(f"{ctx}.expected_error: unknown error {err!r}")
+
+    for i, vec in enumerate(art_vecs):
+        ctx = f"{path.name}:artifact_vectors[{i}]"
+        if not isinstance(vec, dict):
+            raise ValidationError(f"{ctx}: must be object")
+        _require_exact_keys(
+            vec,
+            {
+                "id",
+                "expected_length",
+                "expected_sha256",
+                "actual_length",
+                "actual_sha256",
+                "expected_ok",
+                "expected_error",
+            },
+            ctx,
+        )
+        vid = vec["id"]
+        if not isinstance(vid, str) or not vid or vid in seen:
+            raise ValidationError(f"{ctx}.id: duplicate or empty vector id {vid!r}")
+        seen.add(vid)
+        _check_size(vec["expected_length"], f"{ctx}.expected_length")
+        _check_size(vec["actual_length"], f"{ctx}.actual_length")
+        _check_digest(vec["expected_sha256"], f"{ctx}.expected_sha256")
+        _check_digest(vec["actual_sha256"], f"{ctx}.actual_sha256")
+        if not _is_bool(vec["expected_ok"]):
+            raise ValidationError(f"{ctx}.expected_ok: must be bool")
+        err = vec["expected_error"]
+        if vec["expected_ok"]:
+            if err is not None:
+                raise ValidationError(f"{ctx}.expected_error: must be null when expected_ok=true")
+        elif err not in RELEASE_VERIFY_ERRORS:
+            raise ValidationError(f"{ctx}.expected_error: unknown error {err!r}")
+
+    return len(tp_vecs) + len(art_vecs)
+
+
+def _validate_rv_tuf_pq_file(path: Path, data: dict[str, Any]) -> int:
+    _require_exact_keys(
+        data,
+        {"id", "description", "rules", "kind", "fixtures", "root_chain_vectors", "metadata_vectors"},
+        path.name,
+    )
+    fixtures = data["fixtures"]
+    if not isinstance(fixtures, dict) or not fixtures:
+        raise ValidationError(f"{path.name}: fixtures must be non-empty object")
+    for fname, raw_meta in fixtures.items():
+        if not isinstance(fname, str) or not isinstance(raw_meta, str):
+            raise ValidationError(f"{path.name}:fixtures[{fname!r}]: must be string")
+        # Verify every root fixture's keyids independently via Python OLPC Canonical JSON!
+        parsed = json.loads(raw_meta)
+        signed = parsed.get("signed")
+        if isinstance(signed, dict) and signed.get("_type") == "root":
+            for kid, key_obj in signed.get("keys", {}).items():
+                calc_kid = hashlib.sha256(_olpc_encode_canonical(key_obj)).hexdigest()
+                if calc_kid != kid:
+                    raise ValidationError(
+                        f"{path.name}:fixtures[{fname!r}]: keyid {kid} != OLPC sha256 {calc_kid}"
+                    )
+
+    chain_vecs = data["root_chain_vectors"]
+    meta_vecs = data["metadata_vectors"]
+    if not isinstance(chain_vecs, list) or not chain_vecs:
+        raise ValidationError(f"{path.name}: root_chain_vectors must be non-empty list")
+    if not isinstance(meta_vecs, list) or not meta_vecs:
+        raise ValidationError(f"{path.name}: metadata_vectors must be non-empty list")
+
+    seen: set[str] = set()
+    for i, vec in enumerate(chain_vecs):
+        ctx = f"{path.name}:root_chain_vectors[{i}]"
+        if not isinstance(vec, dict):
+            raise ValidationError(f"{ctx}: must be object")
+        _require_exact_keys(
+            vec,
+            {
+                "id",
+                "now_utc",
+                "expected_genesis_sha256",
+                "genesis_fixture",
+                "update_fixtures",
+                "expected_ok",
+                "expected_final_version",
+                "expected_error",
+            },
+            ctx,
+        )
+        vid = vec["id"]
+        if not isinstance(vid, str) or not vid or vid in seen:
+            raise ValidationError(f"{ctx}.id: duplicate or empty vector id {vid!r}")
+        seen.add(vid)
+        _check_digest(vec["expected_genesis_sha256"], f"{ctx}.expected_genesis_sha256")
+        if vec["genesis_fixture"] not in fixtures:
+            raise ValidationError(f"{ctx}: unknown genesis_fixture {vec['genesis_fixture']!r}")
+        if not isinstance(vec["update_fixtures"], list) or not all(
+            k in fixtures for k in vec["update_fixtures"]
+        ):
+            raise ValidationError(f"{ctx}: invalid update_fixtures")
+        if not _is_bool(vec["expected_ok"]):
+            raise ValidationError(f"{ctx}.expected_ok: must be bool")
+        if vec["expected_ok"]:
+            if vec["expected_error"] is not None or not _is_int(vec["expected_final_version"]):
+                raise ValidationError(f"{ctx}: invalid success expectation")
+        elif vec["expected_error"] not in RELEASE_VERIFY_ERRORS:
+            raise ValidationError(f"{ctx}.expected_error: unknown error {vec['expected_error']!r}")
+
+    for i, vec in enumerate(meta_vecs):
+        ctx = f"{path.name}:metadata_vectors[{i}]"
+        if not isinstance(vec, dict):
+            raise ValidationError(f"{ctx}: must be object")
+        _require_exact_keys(
+            vec,
+            {
+                "id",
+                "now_utc",
+                "channel",
+                "embedded_genesis_sha256",
+                "embedded_root_fixture",
+                "cached_state",
+                "fetched_root_update_fixtures",
+                "fetched_timestamp_fixture",
+                "fetched_snapshot_fixture",
+                "fetched_targets_fixture",
+                "expected_target",
+                "expected_outcome",
+                "expected_error",
+                "expected_root_version",
+                "expected_timestamp_version",
+                "expected_snapshot_version",
+                "expected_targets_version",
+                "expected_min_updater_version",
+            },
+            ctx,
+        )
+        vid = vec["id"]
+        if not isinstance(vid, str) or not vid or vid in seen:
+            raise ValidationError(f"{ctx}.id: duplicate or empty vector id {vid!r}")
+        seen.add(vid)
+        if vec["channel"] not in ("stable", "preview"):
+            raise ValidationError(f"{ctx}.channel: invalid channel {vec['channel']!r}")
+        _check_digest(vec["embedded_genesis_sha256"], f"{ctx}.embedded_genesis_sha256")
+        if vec["embedded_root_fixture"] not in fixtures:
+            raise ValidationError(f"{ctx}: unknown embedded_root_fixture")
+        if vec["fetched_timestamp_fixture"] not in fixtures:
+            raise ValidationError(f"{ctx}: unknown fetched_timestamp_fixture")
+        if vec["fetched_snapshot_fixture"] is not None and vec["fetched_snapshot_fixture"] not in fixtures:
+            raise ValidationError(f"{ctx}: unknown fetched_snapshot_fixture")
+        if vec["fetched_targets_fixture"] is not None and vec["fetched_targets_fixture"] not in fixtures:
+            raise ValidationError(f"{ctx}: unknown fetched_targets_fixture")
+        if not isinstance(vec["fetched_root_update_fixtures"], list) or not all(
+            k in fixtures for k in vec["fetched_root_update_fixtures"]
+        ):
+            raise ValidationError(f"{ctx}: invalid fetched_root_update_fixtures")
+        cs = vec["cached_state"]
+        if cs is not None:
+            if not isinstance(cs, dict):
+                raise ValidationError(f"{ctx}.cached_state: must be object or null")
+            _require_exact_keys(
+                cs,
+                {
+                    "genesis_sha256",
+                    "root_fixture",
+                    "timestamp_fixture",
+                    "snapshot_fixture",
+                    "targets_fixture",
+                },
+                f"{ctx}.cached_state",
+            )
+            _check_digest(cs["genesis_sha256"], f"{ctx}.cached_state.genesis_sha256")
+            if cs["root_fixture"] not in fixtures:
+                raise ValidationError(f"{ctx}.cached_state: unknown root_fixture")
+            for k in ("timestamp_fixture", "snapshot_fixture", "targets_fixture"):
+                if cs[k] is not None and cs[k] not in fixtures:
+                    raise ValidationError(f"{ctx}.cached_state: unknown {k}")
+        outcome = vec["expected_outcome"]
+        if outcome not in ("verified", "manual_update_required", "error"):
+            raise ValidationError(f"{ctx}.expected_outcome: invalid outcome {outcome!r}")
+        if outcome == "error":
+            if vec["expected_error"] not in RELEASE_VERIFY_ERRORS:
+                raise ValidationError(f"{ctx}.expected_error: unknown error {vec['expected_error']!r}")
+        elif vec["expected_error"] is not None:
+            raise ValidationError(f"{ctx}.expected_error: must be null for non-error outcome")
+
+    return len(chain_vecs) + len(meta_vecs)
+
+
+def validate_release_verify_cases() -> tuple[int, int]:
+    if not RELEASE_VERIFY_CASES_DIR.is_dir():
+        raise ValidationError(f"{RELEASE_VERIFY_CASES_DIR} does not exist")
+    json_files = sorted(RELEASE_VERIFY_CASES_DIR.glob("*.json"))
+    if not json_files:
+        raise ValidationError(f"no JSON files found in {RELEASE_VERIFY_CASES_DIR}")
+
+    seen_ids: set[str] = set()
+    total_vectors = 0
+    for path in json_files:
+        data = _load_strict_json_object(path)
+        cid = data.get("id")
+        if not isinstance(cid, str) or cid != path.stem:
+            raise ValidationError(f"{path.name}: case id {cid!r} must match filename stem {path.stem!r}")
+        if cid in seen_ids:
+            raise ValidationError(f"{path.name}: duplicate case id {cid!r}")
+        seen_ids.add(cid)
+        if not isinstance(data.get("description"), str) or not data["description"].strip():
+            raise ValidationError(f"{path.name}: description must be non-empty string")
+        if not _is_int(data.get("rules")) or data.get("rules") != 1:
+            raise ValidationError(f"{path.name}: rules must be integer 1")
+        kind = data.get("kind")
+        if kind == "olpc_canonical_json":
+            total_vectors += _validate_rv_olpc_file(path, data)
+        elif kind == "target_paths_and_artifacts":
+            total_vectors += _validate_rv_paths_artifacts_file(path, data)
+        elif kind == "tuf_pq_vectors":
+            total_vectors += _validate_rv_tuf_pq_file(path, data)
+        else:
+            raise ValidationError(f"{path.name}: unknown release_verify kind {kind!r}")
+
+    return len(json_files), total_vectors
+
+
 def main() -> int:
     if not CASES_DIR.is_dir():
         print(f"ERROR: {CASES_DIR} does not exist", file=sys.stderr)
@@ -1631,6 +2026,7 @@ def main() -> int:
 
         meta_digest_count, meta_merge_count, meta_bad_count = validate_metadata_cases()
         sp_file_count, sp_vector_count = validate_sync_protocol_cases()
+        rv_file_count, rv_vector_count = validate_release_verify_cases()
 
     except ValidationError as exc:
         print(f"VALIDATION FAILED: {exc}", file=sys.stderr)
@@ -1642,8 +2038,9 @@ def main() -> int:
         f"{bad_input_count} bad_input cases "
         f"({two_dev_count + three_dev_count + bad_input_count} merge cases total), "
         f"digests.json ({meta_digest_count} vectors), "
-        f"{meta_merge_count} metadata_merge cases, {meta_bad_count} metadata bad_input cases, and "
-        f"{sp_file_count} sync-protocol case files ({sp_vector_count} vectors)."
+        f"{meta_merge_count} metadata_merge cases, {meta_bad_count} metadata bad_input cases, "
+        f"{sp_file_count} sync-protocol case files ({sp_vector_count} vectors), and "
+        f"{rv_file_count} release_verify case files ({rv_vector_count} vectors)."
     )
     return 0
 

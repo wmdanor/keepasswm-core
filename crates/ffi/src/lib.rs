@@ -1,6 +1,7 @@
 #![deny(unsafe_code)]
 
 mod protocol;
+mod release_verify;
 mod sync;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -222,7 +223,7 @@ mod tests {
         assert_eq!(parsed["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(parsed["abi"], 1);
         let ops = parsed["operations"].as_array().unwrap();
-        assert_eq!(ops.len(), 8);
+        assert_eq!(ops.len(), 11);
         let expected_ops = [
             "core.ping",
             "merge.plan",
@@ -232,6 +233,9 @@ mod tests {
             "sync.decode_server_frame",
             "sync.validate_vault_name",
             "sync.validate_kdbx_header",
+            "release_verify.verify_metadata",
+            "release_verify.verify_root_chain",
+            "release_verify.verify_artifact",
         ];
         for (idx, op) in expected_ops.iter().enumerate() {
             assert_eq!(ops[idx]["op"], *op);
@@ -1254,6 +1258,9 @@ mod tests {
             "sync.decode_server_frame",
             "sync.validate_vault_name",
             "sync.validate_kdbx_header",
+            "release_verify.verify_metadata",
+            "release_verify.verify_root_chain",
+            "release_verify.verify_artifact",
         ] {
             for bad_rules in [0_u32, 2_u32] {
                 let req =
@@ -1262,6 +1269,124 @@ mod tests {
                 assert_eq!(status, KPWM_STATUS_UNKNOWN_OP, "{op} rules={bad_rules}");
                 assert!(resp.is_none());
             }
+        }
+    }
+
+    #[test]
+    fn release_verify_artifact_ffi_checks_pass() {
+        let dig_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let dig_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+        let req = serde_json::json!({
+            "op": "release_verify.verify_artifact",
+            "rules": 1,
+            "input": {
+                "expected_length": "1024",
+                "expected_sha256": dig_a,
+                "actual_length": "1024",
+                "actual_sha256": dig_a
+            }
+        })
+        .to_string();
+        let (status, resp) = call_json(&req);
+        assert_eq!(status, KPWM_STATUS_OK);
+        let resp = resp.unwrap();
+        assert_eq!(resp["op"], "release_verify.verify_artifact");
+        assert_eq!(resp["rules"], 1);
+        assert_eq!(resp["output"], serde_json::json!({ "ok": true }));
+
+        for (exp_len, exp_sha, act_len, act_sha, exp_err) in [
+            ("1024", dig_a, "1023", dig_a, "artifact_length_mismatch"),
+            ("1024", dig_a, "1024", dig_b, "artifact_digest_mismatch"),
+            ("1024", "BAD", "1024", dig_a, "invalid_digest"),
+            ("1024", dig_a, "1024", "BAD", "invalid_digest"),
+        ] {
+            let req = serde_json::json!({
+                "op": "release_verify.verify_artifact",
+                "rules": 1,
+                "input": {
+                    "expected_length": exp_len,
+                    "expected_sha256": exp_sha,
+                    "actual_length": act_len,
+                    "actual_sha256": act_sha
+                }
+            })
+            .to_string();
+            let (status, resp) = call_json(&req);
+            assert_eq!(status, KPWM_STATUS_OK);
+            assert_eq!(
+                resp.unwrap()["output"],
+                serde_json::json!({ "ok": false, "error": exp_err })
+            );
+        }
+    }
+
+    #[test]
+    fn release_verify_metadata_and_chain_ffi_boundary_checks_pass() {
+        let dig_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+        let bad_chain = serde_json::json!({
+            "op": "release_verify.verify_root_chain",
+            "rules": 1,
+            "input": {
+                "now_utc": "1800000000",
+                "expected_genesis_sha256": dig_a,
+                "genesis_root_json": "{not json",
+                "root_updates": []
+            }
+        })
+        .to_string();
+        let (status, resp) = call_json(&bad_chain);
+        assert_eq!(status, KPWM_STATUS_OK);
+        assert_eq!(
+            resp.unwrap()["output"],
+            serde_json::json!({ "ok": false, "error": "malformed_json" })
+        );
+
+        let bad_meta = serde_json::json!({
+            "op": "release_verify.verify_metadata",
+            "rules": 1,
+            "input": {
+                "now_utc": "1800000000",
+                "channel": "stable",
+                "embedded_genesis_sha256": dig_a,
+                "embedded_root_json": "{not json",
+                "cached_state": null,
+                "fetched_root_updates": [],
+                "fetched_timestamp_json": "{}",
+                "fetched_snapshot_json": null,
+                "fetched_targets_json": null,
+                "expected_target": {
+                    "target_path": "stable/keepasswm-desktop/2.8.0-wm.12/app.AppImage",
+                    "repo": "keepasswm-desktop",
+                    "platform": "linux-x86_64",
+                    "artifact_kind": "appimage",
+                    "installed_version": "2.8.0-wm.11",
+                    "installed_monotonic_build": "41",
+                    "allow_same_version": false,
+                    "android_package_id": null,
+                    "installed_android_version_code": null
+                }
+            }
+        })
+        .to_string();
+        let (status, resp) = call_json(&bad_meta);
+        assert_eq!(status, KPWM_STATUS_OK);
+        assert_eq!(
+            resp.unwrap()["output"],
+            serde_json::json!({ "ok": false, "error": "malformed_json" })
+        );
+
+        for bad in [
+            r#"{"op":"release_verify.verify_artifact","rules":1,"input":["1","a","1","a"]}"#,
+            r#"{"op":"release_verify.verify_artifact","rules":1,"input":{"expected_length":1,"expected_sha256":"a","actual_length":"1","actual_sha256":"a"}}"#,
+            r#"{"op":"release_verify.verify_artifact","rules":1,"input":{"expected_length":"1","expected_sha256":"a","actual_length":"1","actual_sha256":"a","extra":1}}"#,
+            r#"{"op":"release_verify.verify_root_chain","rules":1,"input":[]}"#,
+            r#"{"op":"release_verify.verify_metadata","rules":1,"input":[]}"#,
+        ] {
+            let (status, resp) = call_json(bad);
+            assert_eq!(status, KPWM_STATUS_BAD_INPUT, "case failed: {bad}");
+            assert!(resp.is_none());
         }
     }
 }

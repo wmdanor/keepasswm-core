@@ -1,0 +1,26 @@
+[package]
+name = "keepasswm-core-release-verify"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+base16ct = { workspace = true }
+ctutils = { workspace = true }
+ml-dsa = { workspace = true }
+pkcs8 = { workspace = true }
+semver = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+slh-dsa = { workspace = true }
+time = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[lints]
+workspace = true

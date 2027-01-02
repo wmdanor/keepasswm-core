@@ -14,6 +14,7 @@ crate-type = ["rlib", "staticlib", "cdylib"]
 [dependencies]
 base64 = { workspace = true }
 keepasswm-core-merge = { path = "../merge", version = "0.1.0" }
+keepasswm-core-release-verify = { path = "../release_verify", version = "0.1.0" }
 keepasswm-core-sync-protocol = { path = "../sync_protocol", version = "0.1.0" }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
