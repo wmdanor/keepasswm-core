@@ -152,6 +152,41 @@ fn read_bounded_bytes(file: File, max_bytes: usize) -> Result<Vec<u8>, SignError
     Ok(buf)
 }
 
+/// Pre-validate an output path before generating or signing material so failures do not
+/// leave partial outputs behind. Final writes still enforce symlink refusal and `create_new`.
+///
+/// # Errors
+/// Returns [`SignError::SymlinkNotAllowed`], [`SignError::InvalidArgument`], or [`SignError::Io`].
+pub fn precheck_output_path(path: &Path, overwrite: bool) -> Result<(), SignError> {
+    if path.file_name().is_none() {
+        return Err(SignError::InvalidArgument("output path must be a file"));
+    }
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(SignError::SymlinkNotAllowed);
+            }
+            if meta.is_dir() {
+                return Err(SignError::InvalidArgument("output path is a directory"));
+            }
+            if !overwrite {
+                return Err(SignError::Io {
+                    context: "create output",
+                    kind: io::ErrorKind::AlreadyExists,
+                });
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(SignError::io("check output", &e)),
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let _ = fs::metadata(parent).map_err(|e| SignError::io("check output parent", &e))?;
+    Ok(())
+}
+
 /// Write bytes securely with symlink refusal, `create_new` exclusivity, or atomic temp+rename.
 ///
 /// # Errors

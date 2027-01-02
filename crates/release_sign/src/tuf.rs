@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use keepasswm_core_release_verify::{
@@ -177,7 +178,7 @@ pub fn build_and_sign_targets(
             "platform and artifact_kind required",
         ));
     }
-    let _ = semver::Version::parse(&spec.app_version)
+    let new_semver = semver::Version::parse(&spec.app_version)
         .map_err(|_| SignError::InvalidArgument("app-version must be SemVer"))?;
     if let Some(min_ver) = &spec.min_updater_version {
         let _ = semver::Version::parse(min_ver)
@@ -189,28 +190,38 @@ pub fn build_and_sign_targets(
         _ => return Err(SignError::InvalidArgument("android fields must be paired")),
     }
 
+    let new_entry = json!({
+        "custom": {
+            "android_package_id": spec.android_package_id,
+            "android_version_code": spec.android_version_code,
+            "artifact_kind": spec.artifact_kind,
+            "channel": spec.channel.as_str(),
+            "min_updater_version": spec.min_updater_version,
+            "monotonic_build": spec.monotonic_build.get(),
+            "platform": spec.platform,
+            "repo": spec.repo,
+            "version": spec.app_version,
+        },
+        "hashes": { "sha256": spec.artifact_sha256.to_hex_string() },
+        "length": spec.artifact_length,
+    });
     let mut targets = match existing_targets_json {
-        Some(raw) => load_existing_targets(root_json, raw, spec.channel)?,
+        Some(raw) => {
+            let (existing_version, existing) = load_existing_targets(root_json, raw, spec.channel)?;
+            validate_existing_targets_merge(
+                existing_version,
+                version,
+                &existing,
+                validated.as_str(),
+                &new_entry,
+                spec,
+                &new_semver,
+            )?;
+            existing
+        }
         None => Map::new(),
     };
-    targets.insert(
-        validated.as_str().to_owned(),
-        json!({
-            "custom": {
-                "android_package_id": spec.android_package_id,
-                "android_version_code": spec.android_version_code,
-                "artifact_kind": spec.artifact_kind,
-                "channel": spec.channel.as_str(),
-                "min_updater_version": spec.min_updater_version,
-                "monotonic_build": spec.monotonic_build.get(),
-                "platform": spec.platform,
-                "repo": spec.repo,
-                "version": spec.app_version,
-            },
-            "hashes": { "sha256": spec.artifact_sha256.to_hex_string() },
-            "length": spec.artifact_length,
-        }),
-    );
+    targets.insert(validated.as_str().to_owned(), new_entry);
     let count = targets.len();
     let signed = json!({
         "_type": "targets", "expires": expires, "spec_version": TUF_SPEC_VERSION,
@@ -306,17 +317,97 @@ fn load_existing_targets(
     root_json: &str,
     raw: &str,
     channel: Channel,
-) -> Result<Map<String, Value>, SignError> {
-    let (_, existing_channel) = verify_targets_against_root_ignoring_expiry(root_json, raw)?;
+) -> Result<(TufVersion, Map<String, Value>), SignError> {
+    let (existing_version, existing_channel) =
+        verify_targets_against_root_ignoring_expiry(root_json, raw)?;
     if existing_channel != channel {
         return Err(SignError::SelfVerifyFailed(VerifyError::ChannelMismatch));
     }
     let signed = parse_signed_targets_obj(raw)?;
-    signed
+    let targets = signed
         .get("targets")
         .and_then(Value::as_object)
         .cloned()
-        .ok_or(SignError::InvalidArgument("missing signed.targets"))
+        .ok_or(SignError::InvalidArgument("missing signed.targets"))?;
+    Ok((existing_version, targets))
+}
+
+fn validate_existing_targets_merge(
+    existing_version: TufVersion,
+    new_version: TufVersion,
+    existing_targets: &Map<String, Value>,
+    target_path: &str,
+    new_entry: &Value,
+    spec: &TargetSpec,
+    new_semver: &semver::Version,
+) -> Result<(), SignError> {
+    if new_version < existing_version {
+        return Err(SignError::InvalidArgument(
+            "targets version must not decrease below existing version",
+        ));
+    }
+    if let Some(prev_entry) = existing_targets.get(target_path) {
+        if prev_entry != new_entry {
+            return Err(SignError::InvalidArgument(
+                "cannot modify existing target entry",
+            ));
+        }
+        return Ok(());
+    }
+    for entry in existing_targets.values() {
+        let custom = entry
+            .get("custom")
+            .and_then(Value::as_object)
+            .ok_or(SignError::InvalidArgument("existing target missing custom"))?;
+        let same_line = custom.get("repo").and_then(Value::as_str) == Some(spec.repo.as_str())
+            && custom.get("platform").and_then(Value::as_str) == Some(spec.platform.as_str())
+            && custom.get("artifact_kind").and_then(Value::as_str)
+                == Some(spec.artifact_kind.as_str())
+            && custom.get("android_package_id").and_then(Value::as_str)
+                == spec.android_package_id.as_deref();
+        if !same_line {
+            continue;
+        }
+        let ex_build = custom
+            .get("monotonic_build")
+            .and_then(Value::as_u64)
+            .ok_or(SignError::InvalidArgument(
+                "existing target missing monotonic_build",
+            ))?;
+        if spec.monotonic_build.get() <= ex_build {
+            return Err(SignError::InvalidArgument(
+                "monotonic_build must increase within product line",
+            ));
+        }
+        let ex_ver =
+            custom
+                .get("version")
+                .and_then(Value::as_str)
+                .ok_or(SignError::InvalidArgument(
+                    "existing target missing version",
+                ))?;
+        let ex_semver = semver::Version::parse(ex_ver)
+            .map_err(|_| SignError::InvalidArgument("existing target version must be SemVer"))?;
+        if new_semver.cmp_precedence(&ex_semver) != Ordering::Greater {
+            return Err(SignError::InvalidArgument(
+                "app-version must increase within product line",
+            ));
+        }
+        if let Some(new_code) = spec.android_version_code {
+            let ex_code = custom
+                .get("android_version_code")
+                .and_then(Value::as_u64)
+                .ok_or(SignError::InvalidArgument(
+                    "existing android target missing android_version_code",
+                ))?;
+            if new_code <= ex_code {
+                return Err(SignError::InvalidArgument(
+                    "android_version_code must increase within product line",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn extract_targets_summary(
@@ -376,4 +467,272 @@ fn extract_targets_summary(
                 .and_then(Value::as_u64),
         },
     ))
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "Unit tests for target merge monotonicity and immutability invariants"
+)]
+mod tests {
+    use super::*;
+
+    struct TestTarget<'a> {
+        path: &'a str,
+        repo: &'a str,
+        platform: &'a str,
+        kind: &'a str,
+        ver: &'a str,
+        build: u64,
+        android: Option<(&'a str, u64)>,
+        bytes: &'a [u8],
+    }
+
+    fn mk_spec(t: &TestTarget<'_>) -> (TargetSpec, Value, semver::Version) {
+        let sha = Sha256Hex::digest_bytes(t.bytes);
+        let len = u64::try_from(t.bytes.len()).unwrap();
+        let spec = TargetSpec {
+            channel: Channel::Stable,
+            target_path: t.path.to_owned(),
+            repo: t.repo.to_owned(),
+            platform: t.platform.to_owned(),
+            artifact_kind: t.kind.to_owned(),
+            app_version: t.ver.to_owned(),
+            monotonic_build: MonotonicBuild::new(t.build).unwrap(),
+            min_updater_version: None,
+            android_package_id: t.android.map(|(p, _)| p.to_owned()),
+            android_version_code: t.android.map(|(_, c)| c),
+            artifact_length: len,
+            artifact_sha256: sha,
+        };
+        let entry = json!({
+            "custom": {
+                "android_package_id": spec.android_package_id,
+                "android_version_code": spec.android_version_code,
+                "artifact_kind": spec.artifact_kind,
+                "channel": spec.channel.as_str(),
+                "min_updater_version": spec.min_updater_version,
+                "monotonic_build": spec.monotonic_build.get(),
+                "platform": spec.platform,
+                "repo": spec.repo,
+                "version": spec.app_version,
+            },
+            "hashes": { "sha256": spec.artifact_sha256.to_hex_string() },
+            "length": spec.artifact_length,
+        });
+        (spec, entry, semver::Version::parse(t.ver).unwrap())
+    }
+
+    fn desk_target<'a>(path: &'a str, ver: &'a str, build: u64, bytes: &'a [u8]) -> TestTarget<'a> {
+        TestTarget {
+            path,
+            repo: "keepasswm-desktop",
+            platform: "linux-x86_64",
+            kind: "appimage",
+            ver,
+            build,
+            android: None,
+            bytes,
+        }
+    }
+
+    #[test]
+    fn existing_targets_merge_enforces_version_immutability_and_desktop_monotonicity() {
+        let (v4, v5, v6) = (
+            TufVersion::new(4).unwrap(),
+            TufVersion::new(5).unwrap(),
+            TufVersion::new(6).unwrap(),
+        );
+        let desk_p1 = "stable/keepasswm-desktop/2.0.0/app.AppImage";
+        let (base_spec, base_entry, base_semver) =
+            mk_spec(&desk_target(desk_p1, "2.0.0", 42, b"v1-bytes"));
+        let existing = Map::from_iter([(desk_p1.to_owned(), base_entry.clone())]);
+
+        assert!(matches!(
+            validate_existing_targets_merge(
+                v5,
+                v4,
+                &existing,
+                desk_p1,
+                &base_entry,
+                &base_spec,
+                &base_semver
+            ),
+            Err(SignError::InvalidArgument(_))
+        ));
+        for ver in [v5, v6] {
+            assert!(
+                validate_existing_targets_merge(
+                    v5,
+                    ver,
+                    &existing,
+                    desk_p1,
+                    &base_entry,
+                    &base_spec,
+                    &base_semver
+                )
+                .is_ok()
+            );
+        }
+
+        let (diff_spec, diff_entry, diff_semver) =
+            mk_spec(&desk_target(desk_p1, "2.0.0", 42, b"tampered"));
+        assert!(matches!(
+            validate_existing_targets_merge(
+                v5,
+                v6,
+                &existing,
+                desk_p1,
+                &diff_entry,
+                &diff_spec,
+                &diff_semver
+            ),
+            Err(SignError::InvalidArgument(_))
+        ));
+
+        let desk_p2 = "stable/keepasswm-desktop/3.0.0/app.AppImage";
+        for (ver, build) in [
+            ("3.0.0", 1),
+            ("3.0.0", 41),
+            ("3.0.0", 42),
+            ("2.0.0+meta", 43),
+            ("1.9.9", 43),
+        ] {
+            let (cand_spec, cand_entry, cand_semver) =
+                mk_spec(&desk_target(desk_p2, ver, build, b"v2"));
+            assert!(matches!(
+                validate_existing_targets_merge(
+                    v5,
+                    v6,
+                    &existing,
+                    desk_p2,
+                    &cand_entry,
+                    &cand_spec,
+                    &cand_semver
+                ),
+                Err(SignError::InvalidArgument(_))
+            ));
+        }
+
+        let (next_spec, next_entry, next_semver) =
+            mk_spec(&desk_target(desk_p2, "3.0.0", 43, b"v2"));
+        assert!(
+            validate_existing_targets_merge(
+                v5,
+                v6,
+                &existing,
+                desk_p2,
+                &next_entry,
+                &next_spec,
+                &next_semver
+            )
+            .is_ok()
+        );
+    }
+
+    fn check_merge(
+        ex_v: TufVersion,
+        new_v: TufVersion,
+        existing: &Map<String, Value>,
+        t: &TestTarget<'_>,
+    ) -> Result<(), SignError> {
+        let (spec, entry, semver) = mk_spec(t);
+        validate_existing_targets_merge(ex_v, new_v, existing, t.path, &entry, &spec, &semver)
+    }
+
+    #[test]
+    fn existing_targets_merge_distinguishes_product_lines_and_android_version_code() {
+        let (v5, v6) = (TufVersion::new(5).unwrap(), TufVersion::new(6).unwrap());
+        let desk_p1 = "stable/keepasswm-desktop/2.0.0/app.AppImage";
+        let (_, base_entry, _) = mk_spec(&desk_target(desk_p1, "2.0.0", 42, b"v1-bytes"));
+        let apk_net = "stable/keepasswm-android/1.17.0-wm.12/net.apk";
+        let (_, net_entry, _) = mk_spec(&TestTarget {
+            path: apk_net,
+            repo: "keepasswm-android",
+            platform: "android-arm64",
+            kind: "apk",
+            ver: "1.17.0-wm.12",
+            build: 42,
+            android: Some(("io.github.wmdanor.keepasswm", 117_012)),
+            bytes: b"net",
+        });
+        let existing = Map::from_iter([
+            (desk_p1.to_owned(), base_entry),
+            (apk_net.to_owned(), net_entry),
+        ]);
+
+        for (path, repo, platform, kind, android) in [
+            (
+                "stable/keepasswm-server/2.0.0/srv.tar.zst",
+                "keepasswm-server",
+                "linux-x86_64",
+                "appimage",
+                None,
+            ),
+            (
+                "stable/keepasswm-desktop/2.0.0/app-arm64.AppImage",
+                "keepasswm-desktop",
+                "linux-aarch64",
+                "appimage",
+                None,
+            ),
+            (
+                "stable/keepasswm-desktop/2.0.0/app.deb",
+                "keepasswm-desktop",
+                "linux-x86_64",
+                "deb",
+                None,
+            ),
+            (
+                "stable/keepasswm-android/1.17.0-wm.12/nonet.apk",
+                "keepasswm-android",
+                "android-arm64",
+                "apk",
+                Some(("io.github.wmdanor.keepasswm_nonet", 117_012)),
+            ),
+        ] {
+            let t = TestTarget {
+                path,
+                repo,
+                platform,
+                kind,
+                ver: "2.0.0",
+                build: 42,
+                android,
+                bytes: b"other",
+            };
+            assert!(check_merge(v5, v5, &existing, &t).is_ok());
+        }
+
+        let apk_net_v2 = "stable/keepasswm-android/1.17.0-wm.13/net.apk";
+        for bad_code in [117_011, 117_012] {
+            let t = TestTarget {
+                path: apk_net_v2,
+                repo: "keepasswm-android",
+                platform: "android-arm64",
+                kind: "apk",
+                ver: "1.17.0-wm.13",
+                build: 43,
+                android: Some(("io.github.wmdanor.keepasswm", bad_code)),
+                bytes: b"net2",
+            };
+            assert!(matches!(
+                check_merge(v5, v6, &existing, &t),
+                Err(SignError::InvalidArgument(_))
+            ));
+        }
+
+        let ok = TestTarget {
+            path: apk_net_v2,
+            repo: "keepasswm-android",
+            platform: "android-arm64",
+            kind: "apk",
+            ver: "1.17.0-wm.13",
+            build: 43,
+            android: Some(("io.github.wmdanor.keepasswm", 117_013)),
+            bytes: b"net2",
+        };
+        assert!(check_merge(v5, v6, &existing, &ok).is_ok());
+    }
 }

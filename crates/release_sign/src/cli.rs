@@ -10,8 +10,8 @@ use serde_json::json;
 
 use crate::error::SignError;
 use crate::io_util::{
-    FileMode, KeySource, MAX_PEM_BYTES, hash_artifact_file, read_bounded_utf8_file,
-    read_private_key_with_env, write_file_secure,
+    FileMode, KeySource, MAX_PEM_BYTES, hash_artifact_file, precheck_output_path,
+    read_bounded_utf8_file, read_private_key_with_env, write_file_secure,
 };
 use crate::keys::{
     LoadedSigningKey, SigningScheme, decode_private_key_pem, generate_keypair, load_public_key_pem,
@@ -123,6 +123,8 @@ struct SignRootArgs {
     prev_slhdsa_key_env: Option<String>,
     #[arg(long)]
     out: PathBuf,
+    #[arg(long)]
+    force: bool,
 }
 
 #[derive(Debug, Args)]
@@ -163,6 +165,8 @@ struct SignTargetsArgs {
     keys: DualKeyArgs,
     #[arg(long)]
     out: PathBuf,
+    #[arg(long)]
+    force: bool,
 }
 
 #[derive(Debug, Args)]
@@ -199,6 +203,8 @@ struct SignFreshnessArgs {
     snapshot_out: PathBuf,
     #[arg(long)]
     timestamp_out: PathBuf,
+    #[arg(long)]
+    force: bool,
 }
 
 /// Native binary entrypoint using `clap::Parser::parse()`.
@@ -250,8 +256,8 @@ fn load_pubs(ml: &Path, slh: &Path) -> Result<RolePublicKeys, SignError> {
     let m = read_bounded_utf8_file(ml, MAX_PEM_BYTES)?;
     let s = read_bounded_utf8_file(slh, MAX_PEM_BYTES)?;
     Ok(RolePublicKeys {
-        mldsa: load_public_key_pem(SigningScheme::MlDsa87, m)?,
-        slhdsa: load_public_key_pem(SigningScheme::SlhDsaShake256s, s)?,
+        mldsa: load_public_key_pem(SigningScheme::MlDsa87, &m)?,
+        slhdsa: load_public_key_pem(SigningScheme::SlhDsaShake256s, &s)?,
     })
 }
 
@@ -325,13 +331,27 @@ fn reject_colliding_paths(a: &Path, b: &Path) -> Result<(), SignError> {
     Ok(())
 }
 
-fn write_pub(path: &Path, raw: &str) -> Result<String, SignError> {
-    write_file_secure(path, raw.as_bytes(), FileMode::Public0644, true)?;
+fn reject_output_input_collisions(
+    outputs: &[&Path],
+    inputs: &[Option<&Path>],
+) -> Result<(), SignError> {
+    for out in outputs {
+        for inp in inputs.iter().flatten() {
+            reject_colliding_paths(out, inp)?;
+        }
+    }
+    Ok(())
+}
+
+fn write_pub(path: &Path, raw: &str, overwrite: bool) -> Result<String, SignError> {
+    write_file_secure(path, raw.as_bytes(), FileMode::Public0644, overwrite)?;
     Ok(Sha256Hex::digest_bytes(raw.as_bytes()).to_hex_string())
 }
 
 fn run_keygen(a: &KeygenArgs) -> Result<String, SignError> {
     reject_colliding_paths(&a.private_out, &a.public_out)?;
+    precheck_output_path(&a.private_out, a.force)?;
+    precheck_output_path(&a.public_out, a.force)?;
     let scheme = match a.scheme {
         CliScheme::MlDsa87 => SigningScheme::MlDsa87,
         CliScheme::SlhDsaShake256s => SigningScheme::SlhDsaShake256s,
@@ -339,7 +359,12 @@ fn run_keygen(a: &KeygenArgs) -> Result<String, SignError> {
     let kp = generate_keypair(scheme)?;
     let (pv, pb) = (kp.private_pem.as_bytes(), kp.public_pem.as_bytes());
     write_file_secure(&a.private_out, pv, FileMode::Private0600, a.force)?;
-    write_file_secure(&a.public_out, pb, FileMode::Public0644, a.force)?;
+    if let Err(err) = write_file_secure(&a.public_out, pb, FileMode::Public0644, a.force) {
+        if !a.force {
+            let _ = std::fs::remove_file(&a.private_out);
+        }
+        return Err(err);
+    }
     let kid = kp.keyid.as_sha256().to_hex_string();
     Ok(json!({ "keyid": kid, "keytype": scheme.keytype(), "scheme": scheme.scheme(), "public_pem_path": a.public_out.to_string_lossy() }).to_string())
 }
@@ -349,6 +374,25 @@ fn run_sign_root<F: Fn(&str) -> Option<String>>(
     env: &F,
 ) -> Result<String, SignError> {
     use SigningScheme::{MlDsa87 as ML, SlhDsaShake256s as SLH};
+    reject_output_input_collisions(
+        &[&a.out],
+        &[
+            a.prev_root.as_deref(),
+            Some(&a.root_mldsa_pub),
+            Some(&a.root_slhdsa_pub),
+            Some(&a.targets_mldsa_pub),
+            Some(&a.targets_slhdsa_pub),
+            Some(&a.snapshot_mldsa_pub),
+            Some(&a.snapshot_slhdsa_pub),
+            Some(&a.timestamp_mldsa_pub),
+            Some(&a.timestamp_slhdsa_pub),
+            a.keys.mldsa_key_file.as_deref(),
+            a.keys.slhdsa_key_file.as_deref(),
+            a.prev_mldsa_key_file.as_deref(),
+            a.prev_slhdsa_key_file.as_deref(),
+        ],
+    )?;
+    precheck_output_path(&a.out, a.force)?;
     let (ch, ver) = (to_channel(a.channel), TufVersion::new(a.version)?);
     let now = resolve_now(a.time.now.as_deref())?;
     let exp = resolve_expires(now, a.time.expires.as_deref(), a.expires_days)?;
@@ -383,7 +427,7 @@ fn run_sign_root<F: Fn(&str) -> Option<String>>(
         ),
     ];
     let raw = build_and_sign_root(ver, now, &exp, prev.as_deref(), &roles, &signers)?;
-    let sha = write_pub(&a.out, &raw)?;
+    let sha = write_pub(&a.out, &raw, a.force)?;
     Ok(json!({ "channel": ch.as_str(), "version": ver.get(), "expires": exp, "sha256": sha, "out": a.out.to_string_lossy() }).to_string())
 }
 
@@ -391,6 +435,17 @@ fn run_sign_targets<F: Fn(&str) -> Option<String>>(
     a: &SignTargetsArgs,
     env: &F,
 ) -> Result<String, SignError> {
+    reject_output_input_collisions(
+        &[&a.out],
+        &[
+            Some(&a.root),
+            Some(&a.artifact_file),
+            a.existing_targets.as_deref(),
+            a.keys.mldsa_key_file.as_deref(),
+            a.keys.slhdsa_key_file.as_deref(),
+        ],
+    )?;
+    precheck_output_path(&a.out, a.force)?;
     let (ch, ver) = (to_channel(a.channel), TufVersion::new(a.version)?);
     let now = resolve_now(a.time.now.as_deref())?;
     let exp = resolve_expires(now, a.time.expires.as_deref(), a.expires_days)?;
@@ -428,7 +483,7 @@ fn run_sign_targets<F: Fn(&str) -> Option<String>>(
     };
     let ex = existing.as_deref();
     let (raw, count) = build_and_sign_targets(&root, ex, ver, now, &exp, &spec, [&ml, &slh])?;
-    let sha = write_pub(&a.out, &raw)?;
+    let sha = write_pub(&a.out, &raw, a.force)?;
     Ok(json!({ "channel": ch.as_str(), "version": ver.get(), "expires": exp, "target_count": count, "length": raw.len(), "sha256": sha, "out": a.out.to_string_lossy() }).to_string())
 }
 
@@ -438,6 +493,19 @@ fn run_sign_freshness<F: Fn(&str) -> Option<String>>(
 ) -> Result<String, SignError> {
     use SigningScheme::{MlDsa87 as ML, SlhDsaShake256s as SLH};
     reject_colliding_paths(&a.snapshot_out, &a.timestamp_out)?;
+    reject_output_input_collisions(
+        &[&a.snapshot_out, &a.timestamp_out],
+        &[
+            Some(&a.root),
+            Some(&a.targets),
+            a.snapshot_mldsa_key_file.as_deref(),
+            a.snapshot_slhdsa_key_file.as_deref(),
+            a.timestamp_mldsa_key_file.as_deref(),
+            a.timestamp_slhdsa_key_file.as_deref(),
+        ],
+    )?;
+    precheck_output_path(&a.snapshot_out, a.force)?;
+    precheck_output_path(&a.timestamp_out, a.force)?;
     let sv = TufVersion::new(a.snapshot_version)?;
     let tv = TufVersion::new(a.timestamp_version)?;
     let now = resolve_now(a.time.now.as_deref())?;
@@ -456,10 +524,16 @@ fn run_sign_freshness<F: Fn(&str) -> Option<String>>(
     )?;
     let (s_raw, t_raw) =
         build_and_sign_freshness(&root, &targets, (sv, tv), now, &exp, [&sm, &ss], [&tm, &ts])?;
-    let (s_sha, t_sha) = (
-        write_pub(&a.snapshot_out, &s_raw)?,
-        write_pub(&a.timestamp_out, &t_raw)?,
-    );
+    let s_sha = write_pub(&a.snapshot_out, &s_raw, a.force)?;
+    let t_sha = match write_pub(&a.timestamp_out, &t_raw, a.force) {
+        Ok(sha) => sha,
+        Err(err) => {
+            if !a.force {
+                let _ = std::fs::remove_file(&a.snapshot_out);
+            }
+            return Err(err);
+        }
+    };
     Ok(json!({ "snapshot_version": sv.get(), "timestamp_version": tv.get(), "expires": exp, "snapshot_sha256": s_sha, "timestamp_sha256": t_sha, "snapshot_out": a.snapshot_out.to_string_lossy(), "timestamp_out": a.timestamp_out.to_string_lossy() }).to_string())
 }
 

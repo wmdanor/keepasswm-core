@@ -2,7 +2,8 @@ use std::convert::Infallible;
 
 use getrandom::rand_core::{TryCryptoRng, TryRng};
 use keepasswm_core_release_verify::{
-    KeyId, OID_ML_DSA_87, OID_SLH_DSA_SHAKE_256S, build_tap21_v1_presign_message, compute_keyid,
+    KeyId, OID_ML_DSA_87, OID_SLH_DSA_SHAKE_256S, VerifyError, build_tap21_v1_presign_message,
+    compute_keyid,
 };
 use ml_dsa::{Keypair as _, MlDsa87};
 use pkcs8::der::Decode as _;
@@ -63,7 +64,7 @@ pub struct LoadedPublicKey {
     pub scheme: SigningScheme,
     /// Computed TUF `keyid`.
     pub keyid: KeyId,
-    /// Exact PEM string preserved verbatim for `keyval.public`.
+    /// Canonical RFC 7468 LF SPKI PEM string emitted in `keyval.public`.
     pub public_pem: String,
 }
 
@@ -135,7 +136,7 @@ pub fn generate_keypair(scheme: SigningScheme) -> Result<GeneratedKeypair, SignE
         SigningScheme::MlDsa87 => {
             let mut seed = Zeroizing::new([0_u8; 32]);
             getrandom::fill(seed.as_mut()).map_err(|_| SignError::RngFailed)?;
-            let sk = ml_dsa::SigningKey::<MlDsa87>::from_seed(&(*seed).into());
+            let sk = ml_dsa::SigningKey::<MlDsa87>::from_seed((&*seed).into());
             (
                 encode_pkcs8(&sk)?,
                 spki_and_keyid(scheme, &sk.verifying_key())?,
@@ -158,19 +159,27 @@ pub fn generate_keypair(scheme: SigningScheme) -> Result<GeneratedKeypair, SignE
     })
 }
 
-/// Validate a public SPKI PEM against the expected Policy v1 scheme and compute its TUF `keyid`.
+/// Validate a public SPKI PEM against the expected Policy v1 scheme, normalize it to canonical
+/// RFC 7468 LF PEM (matching [`decode_private_key_pem`]), and compute its TUF `keyid`.
 ///
 /// # Errors
-/// Returns [`SignError::SelfVerifyFailed`] if SPKI PEM, OID, absent parameters, or length is invalid.
+/// Returns [`SignError::SelfVerifyFailed`] if SPKI PEM, label, OID, absent parameters, or length is invalid.
 pub fn load_public_key_pem(
     scheme: SigningScheme,
-    public_pem: String,
+    public_pem: &str,
 ) -> Result<LoadedPublicKey, SignError> {
-    let keyid = compute_keyid(scheme.keytype(), scheme.scheme(), &public_pem)?;
+    let (label, der) =
+        pem::decode_vec(public_pem.as_bytes()).map_err(|_| VerifyError::InvalidPublicKey)?;
+    if label != "PUBLIC KEY" {
+        return Err(VerifyError::InvalidPublicKey.into());
+    }
+    let canonical_pem = pem::encode_string("PUBLIC KEY", LineEnding::LF, &der)
+        .map_err(|_| VerifyError::InvalidPublicKey)?;
+    let keyid = compute_keyid(scheme.keytype(), scheme.scheme(), &canonical_pem)?;
     Ok(LoadedPublicKey {
         scheme,
         keyid,
-        public_pem,
+        public_pem: canonical_pem,
     })
 }
 

@@ -22,9 +22,10 @@ pub mod tuf;
 )]
 mod fast_tests {
     use std::fs;
+    use std::io;
     #[cfg(unix)]
     use std::os::unix::fs::{PermissionsExt as _, symlink};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use keepasswm_core_release_verify::{
         Channel, MonotonicBuild, Sha256Hex, TufVersion, VerifyError,
@@ -33,8 +34,9 @@ mod fast_tests {
     use crate::cli::run_from_args_with_env;
     use crate::error::SignError;
     use crate::io_util::{
-        FileMode, KeySource, MAX_PEM_BYTES, hash_artifact_file, read_bounded_utf8_file,
-        read_private_key_file, read_private_key_with_env, reject_symlink, write_file_secure,
+        FileMode, KeySource, MAX_PEM_BYTES, hash_artifact_file, precheck_output_path,
+        read_bounded_utf8_file, read_private_key_file, read_private_key_with_env, reject_symlink,
+        write_file_secure,
     };
     use crate::keys::{
         SigningScheme::{MlDsa87 as ML, SlhDsaShake256s as SLH},
@@ -157,13 +159,76 @@ mod fast_tests {
         assert!(matches!(d2, Err(SignError::InvalidKeyFormat(_))));
         assert!(matches!(d3, Err(SignError::InvalidKeyFormat(_))));
         sv(
-            load_public_key_pem(SLH, ml.public_pem),
+            load_public_key_pem(SLH, &ml.public_pem),
             VerifyError::InvalidPublicKey,
         );
 
         let now = resolve_now(Some(NOW)).unwrap();
         inv(resolve_expires(now, Some(NOW), 1));
         inv(resolve_expires(now, None, 0));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn public_key_pem_normalization_and_precheck_output_paths() {
+        let d = tmp("norm-precheck");
+        let (ml, slh) = (
+            generate_keypair(ML).unwrap(),
+            generate_keypair(SLH).unwrap(),
+        );
+        for (scheme, kp) in [(ML, &ml), (SLH, &slh)] {
+            let variants = [
+                kp.public_pem.trim_end_matches('\n').to_owned(),
+                kp.public_pem.replace('\n', "\r\n"),
+                kp.public_pem.replace('\n', "\r"),
+                format!("Vault note before BEGIN\n{}", kp.public_pem),
+            ];
+            for variant in variants {
+                let loaded = load_public_key_pem(scheme, &variant).unwrap();
+                assert_eq!(loaded.public_pem, kp.public_pem);
+                assert_eq!(loaded.keyid, kp.keyid);
+            }
+            let wrong_label = kp.public_pem.replace("PUBLIC KEY", "CERTIFICATE");
+            sv(
+                load_public_key_pem(scheme, &wrong_label),
+                VerifyError::InvalidPublicKey,
+            );
+        }
+
+        let exact = d.join("exact.txt");
+        write_file_secure(&exact, b"abcd", FileMode::Public0644, false).unwrap();
+        inv(precheck_output_path(Path::new(""), false));
+        inv(precheck_output_path(Path::new("/"), false));
+        inv(precheck_output_path(&d, true));
+        assert!(matches!(
+            precheck_output_path(&exact, false),
+            Err(SignError::Io {
+                kind: io::ErrorKind::AlreadyExists,
+                ..
+            })
+        ));
+        assert!(precheck_output_path(&exact, true).is_ok());
+        assert!(matches!(
+            precheck_output_path(&d.join("missing-parent/out.json"), false),
+            Err(SignError::Io {
+                kind: io::ErrorKind::NotFound,
+                ..
+            })
+        ));
+        assert!(matches!(
+            precheck_output_path(&exact.join("child.json"), false),
+            Err(SignError::Io { .. })
+        ));
+        assert!(precheck_output_path(Path::new("nonexistent-bare-file.tmp"), false).is_ok());
+        #[cfg(unix)]
+        {
+            let link = d.join("link.priv");
+            symlink(&exact, &link).unwrap();
+            assert!(matches!(
+                precheck_output_path(&link, true),
+                Err(SignError::SymlinkNotAllowed)
+            ));
+        }
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -232,6 +297,146 @@ mod fast_tests {
     }
 
     #[test]
+    fn keygen_leaves_no_orphaned_private_key_on_public_write_failure() {
+        let d = tmp("keygen-orphan");
+        let (orphan_priv, existing_pub) = (d.join("orphan.priv"), d.join("existing.pub"));
+        fs::write(&existing_pub, b"keep-me").unwrap();
+        let err = run_from_args_with_env(
+            [
+                "keepasswm-release-sign",
+                "keygen",
+                "--scheme",
+                "ml-dsa-87",
+                "--private-out",
+                orphan_priv.to_str().unwrap(),
+                "--public-out",
+                existing_pub.to_str().unwrap(),
+            ],
+            &|_| None,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            SignError::Io {
+                kind: io::ErrorKind::AlreadyExists,
+                ..
+            }
+        ));
+        assert!(!orphan_priv.exists());
+        assert_eq!(fs::read(&existing_pub).unwrap(), b"keep-me");
+
+        assert!(
+            run_from_args_with_env(
+                [
+                    "keepasswm-release-sign",
+                    "keygen",
+                    "--scheme",
+                    "ml-dsa-87",
+                    "--private-out",
+                    orphan_priv.to_str().unwrap(),
+                    "--public-out",
+                    d.join("no-dir/out.pub").to_str().unwrap(),
+                    "--force",
+                ],
+                &|_| None,
+            )
+            .is_err()
+        );
+        assert!(!orphan_priv.exists());
+
+        #[cfg(unix)]
+        {
+            let ro_dir = d.join("readonly");
+            fs::create_dir_all(&ro_dir).unwrap();
+            fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o555)).unwrap();
+            let ro_pub = ro_dir.join("out.pub");
+            let cleanup_priv = d.join("cleanup.priv");
+            assert!(
+                run_from_args_with_env(
+                    [
+                        "keepasswm-release-sign",
+                        "keygen",
+                        "--scheme",
+                        "ml-dsa-87",
+                        "--private-out",
+                        cleanup_priv.to_str().unwrap(),
+                        "--public-out",
+                        ro_pub.to_str().unwrap(),
+                    ],
+                    &|_| None,
+                )
+                .is_err()
+            );
+            assert!(!cleanup_priv.exists());
+
+            assert!(
+                run_from_args_with_env(
+                    [
+                        "keepasswm-release-sign",
+                        "keygen",
+                        "--scheme",
+                        "ml-dsa-87",
+                        "--private-out",
+                        cleanup_priv.to_str().unwrap(),
+                        "--public-out",
+                        ro_pub.to_str().unwrap(),
+                        "--force",
+                    ],
+                    &|_| None,
+                )
+                .is_err()
+            );
+            assert!(cleanup_priv.exists());
+            fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn root_rejects_aliased_role_keys_across_pem_variants() {
+        let mk = || {
+            let (m, s) = (
+                generate_keypair(ML).unwrap(),
+                generate_keypair(SLH).unwrap(),
+            );
+            let pk = RolePublicKeys {
+                mldsa: load_public_key_pem(ML, &m.public_pem).unwrap(),
+                slhdsa: load_public_key_pem(SLH, &s.public_pem).unwrap(),
+            };
+            let sk = decode_private_key_pem(ML, &m.private_pem).unwrap();
+            (pk, sk)
+        };
+        let ((rp, rm), (tp, _), (sp, _), (tsp, _)) = (mk(), mk(), mk(), mk());
+        let (now, v1) = (resolve_now(Some(NOW)).unwrap(), TufVersion::new(1).unwrap());
+
+        for variant_pem in [
+            tp.mldsa.public_pem.trim_end_matches('\n').to_owned(),
+            tp.mldsa.public_pem.replace('\n', "\r\n"),
+            tp.mldsa.public_pem.replace('\n', "\r"),
+            format!("Preamble line\n{}", tp.mldsa.public_pem),
+        ] {
+            let aliased_sp = RolePublicKeys {
+                mldsa: load_public_key_pem(ML, &variant_pem).unwrap(),
+                slhdsa: sp.slhdsa.clone(),
+            };
+            let aliased_roles = [
+                ("root", rp.clone()),
+                ("targets", tp.clone()),
+                ("snapshot", aliased_sp),
+                ("timestamp", tsp.clone()),
+            ];
+            inv(build_and_sign_root(
+                v1,
+                now,
+                EXP,
+                None,
+                &aliased_roles,
+                &[&rm],
+            ));
+        }
+    }
+
+    #[test]
     fn tuf_schema_validation_fast_checks() {
         let mk = || {
             let (m, s) = (
@@ -239,8 +444,8 @@ mod fast_tests {
                 generate_keypair(SLH).unwrap(),
             );
             let pk = RolePublicKeys {
-                mldsa: load_public_key_pem(ML, m.public_pem).unwrap(),
-                slhdsa: load_public_key_pem(SLH, s.public_pem).unwrap(),
+                mldsa: load_public_key_pem(ML, &m.public_pem).unwrap(),
+                slhdsa: load_public_key_pem(SLH, &s.public_pem).unwrap(),
             };
             let sk = decode_private_key_pem(ML, &m.private_pem).unwrap();
             (pk, sk)

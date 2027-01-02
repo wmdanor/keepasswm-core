@@ -563,3 +563,325 @@ fn sign_freshness_validates_all_targets_beyond_first() {
         Err(SignError::SelfVerifyFailed(VerifyError::ChannelMismatch))
     ));
 }
+
+#[test]
+fn genesis_from_variant_public_pems_works_with_sign_targets() {
+    let (fx, d) = (shared(), temp_dir("pem-variants"));
+    let root_ml_pre = d.join("root_ml_pre.pub");
+    let tgt_ml_nonl = d.join("tgt_ml_nonl.pub");
+    let tgt_slh_crlf = d.join("tgt_slh_crlf.pub");
+    let snap_ml_cr = d.join("snap_ml_cr.pub");
+
+    fs::write(
+        &root_ml_pre,
+        format!(
+            "Copied from KeePassWM vault\n{}",
+            fs::read_to_string(&fx.root_k.ml_pub).unwrap()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        &tgt_ml_nonl,
+        fs::read_to_string(&fx.tgt_k.ml_pub)
+            .unwrap()
+            .trim_end_matches('\n'),
+    )
+    .unwrap();
+    fs::write(
+        &tgt_slh_crlf,
+        fs::read_to_string(&fx.tgt_k.slh_pub)
+            .unwrap()
+            .replace('\n', "\r\n"),
+    )
+    .unwrap();
+    fs::write(
+        &snap_ml_cr,
+        fs::read_to_string(&fx.snap_k.ml_pub)
+            .unwrap()
+            .replace('\n', "\r"),
+    )
+    .unwrap();
+
+    let norm_root = d.join("1.root.json");
+    let cmd = format!(
+        "sign-root --channel stable --version 1 --now {NOW} \
+         --root-mldsa-pub {} --root-slhdsa-pub {} \
+         --targets-mldsa-pub {} --targets-slhdsa-pub {} \
+         --snapshot-mldsa-pub {} --snapshot-slhdsa-pub {} \
+         --timestamp-mldsa-pub {} --timestamp-slhdsa-pub {} \
+         {} --out {}",
+        s(&root_ml_pre),
+        s(&fx.root_k.slh_pub),
+        s(&tgt_ml_nonl),
+        s(&tgt_slh_crlf),
+        s(&snap_ml_cr),
+        s(&fx.snap_k.slh_pub),
+        s(&fx.ts_k.ml_pub),
+        s(&fx.ts_k.slh_pub),
+        fx.root_k.priv_flags(""),
+        s(&norm_root),
+    );
+    run_cli(&cmd, &[]).unwrap();
+
+    // All keyval.public entries in the signed root must be canonical LF PEM.
+    let doc: Value = serde_json::from_str(&fs::read_to_string(&norm_root).unwrap()).unwrap();
+    for key in doc["signed"]["keys"].as_object().unwrap().values() {
+        let pem = key["keyval"]["public"].as_str().unwrap();
+        assert!(pem.starts_with("-----BEGIN PUBLIC KEY-----\n"));
+        assert!(pem.ends_with('\n'));
+        assert!(!pem.contains('\r'));
+    }
+
+    // sign-targets with the matching private keys MUST succeed against this genesis root.
+    let out_t = d.join("1.targets.json");
+    let tcmd = format!(
+        "sign-targets --root {} --version 1 --channel stable --target-path {DESK_V1} \
+         --artifact-file {} --platform linux-x86_64 --artifact-kind appimage \
+         --app-version 2.8.0-wm.12 --monotonic-build 42 --now {NOW} {} --out {}",
+        s(&norm_root),
+        s(&fx.desk_art),
+        fx.tgt_k.priv_flags(""),
+        s(&out_t),
+    );
+    run_cli(&tcmd, &[]).unwrap();
+    assert!(out_t.exists());
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn existing_targets_rejects_version_build_and_hash_regressions() {
+    let fx = shared();
+    let r1 = fs::read_to_string(&fx.root_v1_p).unwrap();
+    let [tm, ts] = fx.tgt_k.sks();
+    let now = resolve_now(Some(NOW)).unwrap();
+    let v4 = TufVersion::new(4).unwrap();
+    let v5 = TufVersion::new(5).unwrap();
+    let v6 = TufVersion::new(6).unwrap();
+
+    let base_spec = TargetSpec {
+        channel: Channel::Stable,
+        target_path: DESK_V1.to_owned(),
+        repo: "keepasswm-desktop".to_owned(),
+        platform: "linux-x86_64".to_owned(),
+        artifact_kind: "appimage".to_owned(),
+        app_version: "2.8.0-wm.12".to_owned(),
+        monotonic_build: MonotonicBuild::new(42).unwrap(),
+        min_updater_version: None,
+        android_package_id: None,
+        android_version_code: None,
+        artifact_length: u64::try_from(DESK_BYTES.len()).unwrap(),
+        artifact_sha256: Sha256Hex::digest_bytes(DESK_BYTES),
+    };
+    let (v5_targets, _) =
+        build_and_sign_targets(&r1, None, v5, now, EXP, &base_spec, [&tm, &ts]).unwrap();
+
+    let apk_spec = TargetSpec {
+        channel: Channel::Stable,
+        target_path: APK_V1.to_owned(),
+        repo: "keepasswm-android".to_owned(),
+        platform: "android-arm64".to_owned(),
+        artifact_kind: "apk".to_owned(),
+        app_version: "1.17.0-wm.12".to_owned(),
+        monotonic_build: MonotonicBuild::new(42).unwrap(),
+        min_updater_version: None,
+        android_package_id: Some("io.github.wmdanor.keepasswm".to_owned()),
+        android_version_code: Some(117_012),
+        artifact_length: 12,
+        artifact_sha256: Sha256Hex::digest_bytes(b"android-apk!"),
+    };
+
+    // Lower targets version rejected; equal version for second artifact accepted.
+    assert!(matches!(
+        build_and_sign_targets(&r1, Some(&v5_targets), v4, now, EXP, &apk_spec, [&tm, &ts]),
+        Err(SignError::InvalidArgument(_))
+    ));
+    let (_, count) =
+        build_and_sign_targets(&r1, Some(&v5_targets), v5, now, EXP, &apk_spec, [&tm, &ts])
+            .unwrap();
+    assert_eq!(count, 2);
+
+    // Non-increasing monotonic_build in same product line rejected; strictly higher accepted.
+    let mut next_desk = base_spec.clone();
+    next_desk.target_path = DESK_V2.to_owned();
+    next_desk.app_version = "2.8.0-wm.13".to_owned();
+    for bad_build in [1, 42] {
+        next_desk.monotonic_build = MonotonicBuild::new(bad_build).unwrap();
+        assert!(matches!(
+            build_and_sign_targets(&r1, Some(&v5_targets), v6, now, EXP, &next_desk, [&tm, &ts]),
+            Err(SignError::InvalidArgument(_))
+        ));
+    }
+    next_desk.monotonic_build = MonotonicBuild::new(43).unwrap();
+    let (_, count) =
+        build_and_sign_targets(&r1, Some(&v5_targets), v6, now, EXP, &next_desk, [&tm, &ts])
+            .unwrap();
+    assert_eq!(count, 2);
+
+    // Replacing an existing target path with different bytes / SHA-256 rejected.
+    let mut tampered_same_path = base_spec;
+    tampered_same_path.artifact_sha256 = Sha256Hex::digest_bytes(b"different-bytes-same-path");
+    assert!(matches!(
+        build_and_sign_targets(
+            &r1,
+            Some(&v5_targets),
+            v6,
+            now,
+            EXP,
+            &tampered_same_path,
+            [&tm, &ts]
+        ),
+        Err(SignError::InvalidArgument(_))
+    ));
+}
+
+#[test]
+fn sign_root_and_targets_refuse_overwrite_without_force_and_block_collisions() {
+    let (fx, d) = (shared(), temp_dir("overwrite-rt"));
+    let orig_root_key = fs::read(&fx.root_k.ml_priv).unwrap();
+    let orig_tgt_key = fs::read(&fx.tgt_k.ml_priv).unwrap();
+
+    let root_out = d.join("existing.root.json");
+    fs::write(&root_out, b"keep-root").unwrap();
+    let r_cmd = root_cmd(
+        "1",
+        None,
+        [&fx.root_k, &fx.tgt_k, &fx.snap_k, &fx.ts_k],
+        &root_out,
+    );
+    assert!(matches!(
+        run_cli(&r_cmd, &[]),
+        Err(SignError::Io {
+            kind: std::io::ErrorKind::AlreadyExists,
+            ..
+        })
+    ));
+    assert_eq!(fs::read(&root_out).unwrap(), b"keep-root");
+    run_cli(&format!("{r_cmd} --force"), &[]).unwrap();
+    assert_ne!(fs::read(&root_out).unwrap(), b"keep-root");
+
+    let r_collide = format!(
+        "{} --force",
+        root_cmd(
+            "1",
+            None,
+            [&fx.root_k, &fx.tgt_k, &fx.snap_k, &fx.ts_k],
+            &fx.root_k.ml_priv
+        )
+    );
+    assert!(matches!(
+        run_cli(&r_collide, &[]),
+        Err(SignError::InvalidArgument(_))
+    ));
+    assert_eq!(fs::read(&fx.root_k.ml_priv).unwrap(), orig_root_key);
+
+    let tgt_out = d.join("existing.targets.json");
+    fs::write(&tgt_out, b"keep-targets").unwrap();
+    let t_base = format!(
+        "sign-targets --root {} --version 1 --channel stable --target-path {DESK_V1} \
+         --artifact-file {} --platform linux-x86_64 --artifact-kind appimage \
+         --app-version 2.8.0-wm.12 --monotonic-build 42 --now {NOW} {}",
+        s(&fx.root_v1_p),
+        s(&fx.desk_art),
+        fx.tgt_k.priv_flags(""),
+    );
+    assert!(matches!(
+        run_cli(&format!("{t_base} --out {}", s(&tgt_out)), &[]),
+        Err(SignError::Io {
+            kind: std::io::ErrorKind::AlreadyExists,
+            ..
+        })
+    ));
+    assert_eq!(fs::read(&tgt_out).unwrap(), b"keep-targets");
+    run_cli(&format!("{t_base} --out {} --force", s(&tgt_out)), &[]).unwrap();
+    assert_ne!(fs::read(&tgt_out).unwrap(), b"keep-targets");
+
+    for colliding in [&fx.tgt_k.ml_priv, &fx.root_v1_p, &fx.desk_art] {
+        assert!(matches!(
+            run_cli(&format!("{t_base} --out {} --force", s(colliding)), &[]),
+            Err(SignError::InvalidArgument(_))
+        ));
+    }
+    assert_eq!(fs::read(&fx.tgt_k.ml_priv).unwrap(), orig_tgt_key);
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn sign_freshness_refuses_overwrite_without_force_blocks_collisions_and_cleans_up() {
+    let (fx, d) = (shared(), temp_dir("overwrite-fresh"));
+    let orig_snap_key = fs::read(&fx.snap_k.ml_priv).unwrap();
+    let (snap_out, ts_out) = (d.join("snap.json"), d.join("ts.json"));
+    fs::write(&ts_out, b"keep-ts").unwrap();
+    let f_base = format!(
+        "sign-freshness --root {} --targets {} --snapshot-version 1 --timestamp-version 1 \
+         --now {NOW} {} {}",
+        s(&fx.root_v1_p),
+        s(&fx.targets_v1_p),
+        fx.snap_k.priv_flags("snapshot-"),
+        fx.ts_k.priv_flags("timestamp-"),
+    );
+    assert!(matches!(
+        run_cli(
+            &format!(
+                "{f_base} --snapshot-out {} --timestamp-out {}",
+                s(&snap_out),
+                s(&ts_out)
+            ),
+            &[]
+        ),
+        Err(SignError::Io {
+            kind: std::io::ErrorKind::AlreadyExists,
+            ..
+        })
+    ));
+    assert!(!snap_out.exists());
+    assert_eq!(fs::read(&ts_out).unwrap(), b"keep-ts");
+
+    run_cli(
+        &format!(
+            "{f_base} --snapshot-out {} --timestamp-out {} --force",
+            s(&snap_out),
+            s(&ts_out)
+        ),
+        &[],
+    )
+    .unwrap();
+    assert!(snap_out.exists());
+    assert_ne!(fs::read(&ts_out).unwrap(), b"keep-ts");
+
+    for (so, to) in [
+        (&fx.snap_k.ml_priv, &d.join("other-ts.json")),
+        (&d.join("other-snap.json"), &fx.targets_v1_p),
+    ] {
+        assert!(matches!(
+            run_cli(
+                &format!(
+                    "{f_base} --snapshot-out {} --timestamp-out {} --force",
+                    s(so),
+                    s(to)
+                ),
+                &[]
+            ),
+            Err(SignError::InvalidArgument(_))
+        ));
+    }
+    assert_eq!(fs::read(&fx.snap_k.ml_priv).unwrap(), orig_snap_key);
+
+    #[cfg(unix)]
+    {
+        let ro_dir = d.join("ro-fresh");
+        fs::create_dir_all(&ro_dir).unwrap();
+        fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let (clean_snap, ro_ts) = (d.join("clean-snap.json"), ro_dir.join("ts.json"));
+        let cmd = format!(
+            "{f_base} --snapshot-out {} --timestamp-out {}",
+            s(&clean_snap),
+            s(&ro_ts)
+        );
+        assert!(run_cli(&cmd, &[]).is_err());
+        assert!(!clean_snap.exists());
+        assert!(run_cli(&format!("{cmd} --force"), &[]).is_err());
+        assert!(clean_snap.exists());
+        fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let _ = fs::remove_dir_all(&d);
+}
