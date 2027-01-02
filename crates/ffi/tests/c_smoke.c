@@ -365,6 +365,30 @@ int main(void) {
     }
     (void)kpwm_core_free(out_ptr, out_len);
 
+    /* 14. release_verify.verify_metadata error returns structured next_state field */
+    const char *rv_meta_bad =
+        "{\"op\":\"release_verify.verify_metadata\",\"rules\":1,\"input\":{"
+        "\"now_utc\":\"1800000000\",\"channel\":\"stable\","
+        "\"embedded_genesis_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\","
+        "\"embedded_root_json\":\"{bad\",\"cached_state\":null,\"fetched_root_updates\":[],"
+        "\"fetched_timestamp_json\":\"{}\",\"fetched_snapshot_json\":null,\"fetched_targets_json\":null,"
+        "\"expected_target\":{\"target_path\":\"stable/keepasswm-desktop/2.8.0-wm.12/app.AppImage\","
+        "\"repo\":\"keepasswm-desktop\",\"platform\":\"linux-x86_64\",\"artifact_kind\":\"appimage\","
+        "\"installed_version\":\"2.8.0-wm.11\",\"installed_monotonic_build\":\"41\","
+        "\"allow_same_version\":false,\"android_package_id\":null,\"installed_android_version_code\":null}}}";
+    out_ptr = NULL;
+    out_len = 0;
+    status = kpwm_core_call(
+        (const uint8_t *)rv_meta_bad, strlen(rv_meta_bad), &out_ptr, &out_len);
+    if (status != KPWM_STATUS_OK || !assert_contains(out_ptr, out_len, "\"ok\":false") ||
+        !assert_contains(out_ptr, out_len, "\"error\":\"malformed_json\"") ||
+        !assert_contains(out_ptr, out_len, "\"next_state\":null")) {
+        fprintf(stderr, "release_verify.verify_metadata error check failed\n");
+        (void)kpwm_core_free(out_ptr, out_len);
+        return 1;
+    }
+    (void)kpwm_core_free(out_ptr, out_len);
+
     printf("C/C++ FFI smoke test passed.\n");
     return 0;
 }

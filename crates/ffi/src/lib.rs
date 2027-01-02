@@ -1374,7 +1374,41 @@ mod tests {
         assert_eq!(status, KPWM_STATUS_OK);
         assert_eq!(
             resp.unwrap()["output"],
-            serde_json::json!({ "ok": false, "error": "malformed_json" })
+            serde_json::json!({ "ok": false, "error": "malformed_json", "next_state": null })
+        );
+
+        let bad_channel = serde_json::json!({
+            "op": "release_verify.verify_metadata",
+            "rules": 1,
+            "input": {
+                "now_utc": "1800000000",
+                "channel": "nightly",
+                "embedded_genesis_sha256": dig_a,
+                "embedded_root_json": "{}",
+                "cached_state": null,
+                "fetched_root_updates": [],
+                "fetched_timestamp_json": "{}",
+                "fetched_snapshot_json": null,
+                "fetched_targets_json": null,
+                "expected_target": {
+                    "target_path": "stable/keepasswm-desktop/2.8.0-wm.12/app.AppImage",
+                    "repo": "keepasswm-desktop",
+                    "platform": "linux-x86_64",
+                    "artifact_kind": "appimage",
+                    "installed_version": "2.8.0-wm.11",
+                    "installed_monotonic_build": "41",
+                    "allow_same_version": false,
+                    "android_package_id": null,
+                    "installed_android_version_code": null
+                }
+            }
+        })
+        .to_string();
+        let (status, resp) = call_json(&bad_channel);
+        assert_eq!(status, KPWM_STATUS_OK);
+        assert_eq!(
+            resp.unwrap()["output"],
+            serde_json::json!({ "ok": false, "error": "channel_mismatch", "next_state": null })
         );
 
         for bad in [

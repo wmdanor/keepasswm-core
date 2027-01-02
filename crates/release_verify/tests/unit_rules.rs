@@ -84,6 +84,11 @@ fn all_verify_errors_have_unique_snake_case_strings_matching_display() {
     for err in all {
         let code = err.as_str();
         assert_eq!(err.to_string(), code);
+        let meta_err = keepasswm_core_release_verify::VerifyMetadataError {
+            error: err,
+            next_state: None,
+        };
+        assert_eq!(meta_err.to_string(), code);
         assert!(seen.insert(code), "duplicate error code: {code}");
     }
 }
@@ -243,6 +248,8 @@ fn target_path_validation_enforces_strict_posix_and_channel_rules() {
         "stable/keepasswm-desktop/1.0.0/a\x7fb",
         "stable/keepasswm-desktop/1.0.0/a b",
         "stable/keepasswm-desktop/app",
+        "stable/keepasswm-desktop/1.0.0/extra/app",
+        "stable/keepasswm-desktop/1/2/3/a.bin",
         long_path.as_str(),
     ] {
         assert_eq!(

@@ -30,7 +30,7 @@ pub enum VerifyError {
     InvalidVersionNumber,
     /// Root metadata did not declare `consistent_snapshot: true`.
     ConsistentSnapshotRequired,
-    /// Key ID was not 64 lowercase ASCII hex characters or was duplicated in a role key list.
+    /// Key ID was not 64 lowercase ASCII hex characters, was duplicated in a role key list, or aliased a duplicate public key in a role.
     InvalidKeyId,
     /// Key map key did not match `sha256(olpc_canonical_json(key_obj))`.
     KeyIdMismatch,
@@ -88,7 +88,7 @@ pub enum VerifyError {
     TargetMetadataMismatch,
     /// Version string (`custom.version`, `custom.min_updater_version`, or `installed_version`) was not valid `SemVer` 2.0.0.
     InvalidSemver,
-    /// Target version or monotonic build (or Android version code) was not strictly newer (or equal when permitted).
+    /// Target version, monotonic build, or Android version code was strictly older than installed.
     VersionDowngrade,
     /// Target `custom.monotonic_build` and `custom.version` (or Android version code) disagreed in ordering.
     VersionInconsistency,

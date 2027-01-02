@@ -40,8 +40,8 @@ pub use crate::types::{
     Channel, ChannelState, KeyId, KeyScheme, MAX_ROOT_BYTES, MAX_ROOT_ROTATIONS,
     MAX_SNAPSHOT_BYTES, MAX_TARGET_PATH_BYTES, MAX_TARGETS_BYTES, MAX_TIMESTAMP_BYTES,
     MonotonicBuild, PqFamily, SIGNING_SPEC_VERSION, Sha256Hex, TargetExpectation, TargetPath,
-    TufVersion, UnixSeconds, VerifiedRootChain, VerifiedTarget, VerifyMetadataInput,
-    VerifyMetadataOutput, VerifyRootChainInput, VerifyStatus,
+    TufVersion, UnixSeconds, VerifiedRootChain, VerifiedTarget, VerifyMetadataError,
+    VerifyMetadataInput, VerifyMetadataOutput, VerifyRootChainInput, VerifyStatus,
 };
 pub use crate::verifier::{
     verify_artifact_bytes, verify_artifact_digest, verify_metadata, verify_root_chain,

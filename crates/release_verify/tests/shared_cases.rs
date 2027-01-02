@@ -224,17 +224,41 @@ struct MetadataVector {
     fetched_snapshot_fixture: Option<String>,
     fetched_targets_fixture: Option<String>,
     expected_target: TargetExpectationRef,
-    expected_outcome: String, // "verified" | "manual_update_required" | "error"
+    expected_outcome: String, // "verified" | "up_to_date" | "manual_update_required" | "error"
     expected_error: Option<String>,
     expected_root_version: Option<u64>,
     expected_timestamp_version: Option<u64>,
     expected_snapshot_version: Option<u64>,
     expected_targets_version: Option<u64>,
     expected_min_updater_version: Option<String>,
+    expected_persisted_state: Option<CachedStateRef>,
 }
 
 fn fixture<'a>(map: &'a BTreeMap<String, String>, key: &str) -> &'a str {
     map.get(key).map_or("", String::as_str)
+}
+
+#[allow(
+    clippy::unwrap_used,
+    reason = "Test helper constructing expected ChannelState from validated shared vectors"
+)]
+fn build_expected_state(fixtures: &BTreeMap<String, String>, cs: &CachedStateRef) -> ChannelState {
+    ChannelState {
+        genesis_sha256: Sha256Hex::parse(&cs.genesis_sha256).unwrap(),
+        root_json: fixture(fixtures, &cs.root_fixture).to_owned(),
+        timestamp_json: cs
+            .timestamp_fixture
+            .as_ref()
+            .map(|k| fixture(fixtures, k).to_owned()),
+        snapshot_json: cs
+            .snapshot_fixture
+            .as_ref()
+            .map(|k| fixture(fixtures, k).to_owned()),
+        targets_json: cs
+            .targets_fixture
+            .as_ref()
+            .map(|k| fixture(fixtures, k).to_owned()),
+    }
 }
 
 #[test]
@@ -244,8 +268,8 @@ fn shared_case_03_root_chain_vectors() {
     assert_eq!(file.rules, 1);
     assert_eq!(file.kind, "tuf_pq_vectors");
     assert!(
-        file.root_chain_vectors.len() >= 6,
-        "expected >= 6 root_chain_vectors"
+        file.root_chain_vectors.len() >= 7,
+        "expected >= 7 root_chain_vectors"
     );
 
     for vec in &file.root_chain_vectors {
@@ -288,22 +312,10 @@ fn build_metadata_input(
     fixtures: &BTreeMap<String, String>,
     vec: &MetadataVector,
 ) -> VerifyMetadataInput {
-    let cached_state = vec.cached_state.as_ref().map(|cs| ChannelState {
-        genesis_sha256: Sha256Hex::parse(&cs.genesis_sha256).unwrap(),
-        root_json: fixture(fixtures, &cs.root_fixture).to_owned(),
-        timestamp_json: cs
-            .timestamp_fixture
-            .as_ref()
-            .map(|k| fixture(fixtures, k).to_owned()),
-        snapshot_json: cs
-            .snapshot_fixture
-            .as_ref()
-            .map(|k| fixture(fixtures, k).to_owned()),
-        targets_json: cs
-            .targets_fixture
-            .as_ref()
-            .map(|k| fixture(fixtures, k).to_owned()),
-    });
+    let cached_state = vec
+        .cached_state
+        .as_ref()
+        .map(|cs| build_expected_state(fixtures, cs));
 
     VerifyMetadataInput {
         now_utc: UnixSeconds::new(vec.now_utc),
@@ -342,70 +354,132 @@ fn build_metadata_input(
     }
 }
 
+fn assert_ok_versions_and_state(
+    fixtures: &BTreeMap<String, String>,
+    vec: &MetadataVector,
+    out: &keepasswm_core_release_verify::VerifyMetadataOutput,
+) {
+    assert_eq!(Some(out.root_version.get()), vec.expected_root_version);
+    assert_eq!(
+        Some(out.timestamp_version.get()),
+        vec.expected_timestamp_version
+    );
+    assert_eq!(
+        Some(out.snapshot_version.get()),
+        vec.expected_snapshot_version
+    );
+    assert_eq!(
+        Some(out.targets_version.get()),
+        vec.expected_targets_version
+    );
+    assert!(out.next_state.timestamp_json.is_some());
+    assert!(out.next_state.snapshot_json.is_some());
+    assert!(out.next_state.targets_json.is_some());
+    if let Some(exp_state) = &vec.expected_persisted_state {
+        assert_eq!(
+            out.next_state,
+            build_expected_state(fixtures, exp_state),
+            "vector {} next_state mismatch",
+            vec.id
+        );
+    }
+}
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "Test assertion helper verifying shared TUF metadata vectors"
+)]
+fn assert_metadata_vector_outcome(
+    fixtures: &BTreeMap<String, String>,
+    vec: &MetadataVector,
+    res: Result<
+        keepasswm_core_release_verify::VerifyMetadataOutput,
+        keepasswm_core_release_verify::VerifyMetadataError,
+    >,
+) {
+    match vec.expected_outcome.as_str() {
+        "verified" => {
+            let out = res.unwrap_or_else(|e| panic!("vector {} failed: {e}", vec.id));
+            assert!(
+                matches!(out.status, VerifyStatus::Verified(_)),
+                "vector {} expected Verified, got {:?}",
+                vec.id,
+                out.status
+            );
+            assert_ok_versions_and_state(fixtures, vec, &out);
+        }
+        "up_to_date" => {
+            let out = res.unwrap_or_else(|e| panic!("vector {} failed: {e}", vec.id));
+            match &out.status {
+                VerifyStatus::UpToDate {
+                    version,
+                    monotonic_build,
+                } => {
+                    assert_eq!(version, &vec.expected_target.installed_version);
+                    assert_eq!(
+                        monotonic_build.get(),
+                        vec.expected_target.installed_monotonic_build
+                    );
+                }
+                VerifyStatus::Verified(_) | VerifyStatus::ManualUpdateRequired { .. } => {
+                    panic!("vector {} expected UpToDate, got {:?}", vec.id, out.status)
+                }
+            }
+            assert_ok_versions_and_state(fixtures, vec, &out);
+        }
+        "manual_update_required" => {
+            let out = res.unwrap_or_else(|e| panic!("vector {} failed: {e}", vec.id));
+            match out.status {
+                VerifyStatus::ManualUpdateRequired {
+                    min_updater_version,
+                    ..
+                } => {
+                    assert_eq!(Some(min_updater_version), vec.expected_min_updater_version);
+                }
+                VerifyStatus::Verified(_) | VerifyStatus::UpToDate { .. } => {
+                    panic!("vector {} expected ManualUpdateRequired", vec.id)
+                }
+            }
+            assert!(out.next_state.timestamp_json.is_some());
+        }
+        "error" => {
+            let err = res.expect_err(&format!("vector {} expected error", vec.id));
+            assert_eq!(
+                Some(err.error.as_str()),
+                vec.expected_error.as_deref(),
+                "vector {}",
+                vec.id
+            );
+            let expected_state = vec
+                .expected_persisted_state
+                .as_ref()
+                .map(|cs| build_expected_state(fixtures, cs));
+            assert_eq!(
+                err.next_state.as_deref(),
+                expected_state.as_ref(),
+                "vector {} persisted error next_state mismatch",
+                vec.id
+            );
+        }
+        other => panic!("unexpected expected_outcome {other} in {}", vec.id),
+    }
+}
+
 #[test]
 fn shared_case_03_metadata_vectors() {
     let raw = std::fs::read_to_string(cases_dir().join("03_tuf_pq_vectors.json")).unwrap();
     let file: TufPqCaseFile = serde_json::from_str(&raw).unwrap();
     assert!(
-        file.metadata_vectors.len() >= 35,
-        "expected >= 35 metadata_vectors"
+        file.metadata_vectors.len() >= 50,
+        "expected >= 50 metadata_vectors"
     );
 
     for vec in &file.metadata_vectors {
         let input = build_metadata_input(&file.fixtures, vec);
         let res = verify_metadata(&input);
-        match vec.expected_outcome.as_str() {
-            "verified" => {
-                let out = res.unwrap_or_else(|e| panic!("vector {} failed: {e}", vec.id));
-                assert!(
-                    matches!(out.status, VerifyStatus::Verified(_)),
-                    "vector {} expected Verified, got {:?}",
-                    vec.id,
-                    out.status
-                );
-                assert_eq!(Some(out.root_version.get()), vec.expected_root_version);
-                assert_eq!(
-                    Some(out.timestamp_version.get()),
-                    vec.expected_timestamp_version
-                );
-                assert_eq!(
-                    Some(out.snapshot_version.get()),
-                    vec.expected_snapshot_version
-                );
-                assert_eq!(
-                    Some(out.targets_version.get()),
-                    vec.expected_targets_version
-                );
-                assert!(out.next_state.timestamp_json.is_some());
-                assert!(out.next_state.snapshot_json.is_some());
-                assert!(out.next_state.targets_json.is_some());
-            }
-            "manual_update_required" => {
-                let out = res.unwrap_or_else(|e| panic!("vector {} failed: {e}", vec.id));
-                match out.status {
-                    VerifyStatus::ManualUpdateRequired {
-                        min_updater_version,
-                        ..
-                    } => {
-                        assert_eq!(Some(min_updater_version), vec.expected_min_updater_version);
-                    }
-                    VerifyStatus::Verified(_) => {
-                        panic!("vector {} expected ManualUpdateRequired", vec.id)
-                    }
-                }
-                assert!(out.next_state.timestamp_json.is_some());
-            }
-            "error" => {
-                let err = res.expect_err(&format!("vector {} expected error", vec.id));
-                assert_eq!(
-                    Some(err.as_str()),
-                    vec.expected_error.as_deref(),
-                    "vector {}",
-                    vec.id
-                );
-            }
-            other => panic!("unexpected expected_outcome {other} in {}", vec.id),
-        }
+        assert_metadata_vector_outcome(&file.fixtures, vec, res);
     }
 }
 
@@ -498,6 +572,110 @@ fn live_deterministic_mldsa87_and_slhdsa_shake256s_root_round_trip() {
     assert_eq!(out.final_version.get(), 1);
 }
 
+#[test]
+fn live_deterministic_aliased_key_is_rejected_even_with_valid_signatures() {
+    use keepasswm_core_release_verify::{VerifyError, build_tap21_v1_presign_message};
+    use ml_dsa::{Keypair as _, MlDsa87};
+    use pkcs8::EncodePublicKey;
+    use pkcs8::der::pem::LineEnding;
+    use serde_json::json;
+    use slh_dsa::Shake256s;
+
+    let ml_sk = ml_dsa::SigningKey::<MlDsa87>::from_seed(&[0x42_u8; 32].into());
+    let ml_pem = ml_sk
+        .verifying_key()
+        .to_public_key_pem(LineEnding::LF)
+        .unwrap();
+    let ml_key_obj = json!({
+        "keytype": "ml-dsa",
+        "keyval": { "public": ml_pem },
+        "scheme": "ml-dsa-87/1",
+    });
+    let ml_kid = Sha256Hex::digest_bytes(
+        &canonicalize_json_bytes(ml_key_obj.to_string().as_bytes(), MAX_TARGETS_BYTES).unwrap(),
+    )
+    .to_hex_string();
+
+    // Same ML-DSA-87 public key registered under a second distinct keyid via an extra metadata field.
+    let ml_alias_obj = json!({
+        "keytype": "ml-dsa",
+        "keyval": { "public": ml_pem },
+        "scheme": "ml-dsa-87/1",
+        "x_alias": "dup",
+    });
+    let ml_alias_kid = Sha256Hex::digest_bytes(
+        &canonicalize_json_bytes(ml_alias_obj.to_string().as_bytes(), MAX_TARGETS_BYTES).unwrap(),
+    )
+    .to_hex_string();
+    assert_ne!(ml_kid, ml_alias_kid);
+
+    let slh_sk = slh_dsa::SigningKey::<Shake256s>::slh_keygen_internal(
+        &[0x11_u8; 32],
+        &[0x22_u8; 32],
+        &[0x33_u8; 32],
+    );
+    let slh_pem = slh_sk
+        .verifying_key()
+        .to_public_key_pem(LineEnding::LF)
+        .unwrap();
+    let slh_key_obj = json!({
+        "keytype": "kpwm-slh-dsa",
+        "keyval": { "public": slh_pem },
+        "scheme": "kpwm-slh-dsa-shake-256s/1",
+    });
+    let slh_kid = Sha256Hex::digest_bytes(
+        &canonicalize_json_bytes(slh_key_obj.to_string().as_bytes(), MAX_TARGETS_BYTES).unwrap(),
+    )
+    .to_hex_string();
+
+    let signed = json!({
+        "_type": "root",
+        "consistent_snapshot": true,
+        "expires": "2047-01-01T00:00:00Z",
+        "keys": {
+            &ml_kid: ml_key_obj,
+            &ml_alias_kid: ml_alias_obj,
+            &slh_kid: slh_key_obj,
+        },
+        "roles": {
+            "root": { "keyids": [&ml_kid, &ml_alias_kid, &slh_kid], "threshold": 3 },
+            "snapshot": { "keyids": [&ml_kid, &slh_kid], "threshold": 2 },
+            "targets": { "keyids": [&ml_kid, &slh_kid], "threshold": 2 },
+            "timestamp": { "keyids": [&ml_kid, &slh_kid], "threshold": 2 },
+        },
+        "spec_version": "1.0.37",
+        "version": 1,
+    });
+    let canon = canonicalize_json_bytes(signed.to_string().as_bytes(), MAX_TARGETS_BYTES).unwrap();
+    let pre_msg = build_tap21_v1_presign_message(&canon);
+    let ml_sig = ml_sk
+        .expanded_key()
+        .sign_deterministic(&pre_msg, &[])
+        .unwrap();
+    let slh_sig = slh_sk.try_sign_with_context(&pre_msg, &[], None).unwrap();
+    let ml_sig_hex = base16ct::lower::encode_string(&ml_sig.encode());
+
+    let root_json = json!({
+        "signed": signed,
+        "signatures": [
+            { "keyid": ml_kid, "sig": ml_sig_hex },
+            { "keyid": ml_alias_kid, "sig": ml_sig_hex },
+            { "keyid": slh_kid, "sig": base16ct::lower::encode_string(&slh_sig.to_bytes()) },
+        ]
+    })
+    .to_string();
+
+    let genesis = Sha256Hex::digest_bytes(root_json.as_bytes());
+    let err = verify_root_chain(&VerifyRootChainInput {
+        now_utc: UnixSeconds::new(1_800_000_000),
+        expected_genesis_sha256: genesis,
+        genesis_root_json: root_json,
+        root_updates: Vec::new(),
+    })
+    .unwrap_err();
+    assert_eq!(err, VerifyError::InvalidKeyId);
+}
+
 // ============================================================================
 // File 04: Official NIST ACVP (FIPS 204 / FIPS 205) & Independent Interop
 // ============================================================================
@@ -582,10 +760,22 @@ fn shared_case_04_nist_acvp_fips204_and_fips205_vectors() {
     use slh_dsa::Shake256s;
 
     let file = load_case_04();
-    assert_eq!(file.nist_acvp_vectors.len(), 8);
+    assert_eq!(file.nist_acvp_vectors.len(), 10);
 
     for vec in &file.nist_acvp_vectors {
-        assert_eq!(vec.mode, "external_pure", "vector {}", vec.id);
+        assert!(
+            matches!(vec.mode.as_str(), "external_pure" | "external_prehash"),
+            "unexpected mode {} in vector {}",
+            vec.mode,
+            vec.id
+        );
+        if vec.mode == "external_prehash" {
+            assert!(
+                !vec.expected_valid,
+                "preHash vector {} must be rejected by pure FIPS 204/205 verifier",
+                vec.id
+            );
+        }
         let pk_bytes = base16ct::lower::decode_vec(&vec.pk_hex).unwrap();
         let msg_bytes = base16ct::lower::decode_vec(&vec.message_hex).unwrap();
         let ctx_bytes = base16ct::lower::decode_vec(&vec.context_hex).unwrap();

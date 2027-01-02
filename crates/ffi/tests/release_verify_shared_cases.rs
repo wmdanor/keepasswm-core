@@ -77,6 +77,17 @@ struct MetadataVector {
     expected_snapshot_version: Option<u64>,
     expected_targets_version: Option<u64>,
     expected_min_updater_version: Option<String>,
+    expected_persisted_state: Option<CachedStateRef>,
+}
+
+fn expected_state_json(fixtures: &BTreeMap<String, String>, cs: &CachedStateRef) -> Value {
+    json!({
+        "genesis_sha256": cs.genesis_sha256,
+        "root_json": fixture(fixtures, &cs.root_fixture),
+        "timestamp_json": cs.timestamp_fixture.as_ref().map(|k| fixture(fixtures, k)),
+        "snapshot_json": cs.snapshot_fixture.as_ref().map(|k| fixture(fixtures, k)),
+        "targets_json": cs.targets_fixture.as_ref().map(|k| fixture(fixtures, k)),
+    })
 }
 
 #[allow(
@@ -155,6 +166,99 @@ fn ffi_passes_all_shared_root_chain_vectors() {
     }
 }
 
+#[allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "Test assertion helper verifying FFI JSON responses against shared vectors"
+)]
+fn assert_ffi_metadata_outcome(
+    fixtures: &BTreeMap<String, String>,
+    vec: &MetadataVector,
+    resp: &Value,
+) {
+    assert_eq!(resp["op"], "release_verify.verify_metadata");
+    assert_eq!(resp["rules"], 1);
+    let out = &resp["output"];
+    match vec.expected_outcome.as_str() {
+        "verified" => {
+            assert_eq!(out["ok"], true, "vector {}", vec.id);
+            assert_eq!(out["status"], "verified", "vector {}", vec.id);
+            assert!(out["target"].is_object());
+            assert!(out["up_to_date"].is_null());
+            assert!(out["manual_update"].is_null());
+            assert_eq!(
+                out["root_version"],
+                vec.expected_root_version.unwrap().to_string()
+            );
+            assert_eq!(
+                out["timestamp_version"],
+                vec.expected_timestamp_version.unwrap().to_string()
+            );
+            assert_eq!(
+                out["snapshot_version"],
+                vec.expected_snapshot_version.unwrap().to_string()
+            );
+            assert_eq!(
+                out["targets_version"],
+                vec.expected_targets_version.unwrap().to_string()
+            );
+            if let Some(exp_state) = &vec.expected_persisted_state {
+                assert_eq!(out["next_state"], expected_state_json(fixtures, exp_state));
+            }
+        }
+        "up_to_date" => {
+            assert_eq!(out["ok"], true, "vector {}", vec.id);
+            assert_eq!(out["status"], "up_to_date", "vector {}", vec.id);
+            assert!(out["target"].is_null());
+            assert!(out["manual_update"].is_null());
+            assert_eq!(
+                out["up_to_date"],
+                json!({
+                    "version": vec.expected_target.installed_version,
+                    "monotonic_build": vec.expected_target.installed_monotonic_build.to_string(),
+                })
+            );
+            assert_eq!(
+                out["root_version"],
+                vec.expected_root_version.unwrap().to_string()
+            );
+            if let Some(exp_state) = &vec.expected_persisted_state {
+                assert_eq!(out["next_state"], expected_state_json(fixtures, exp_state));
+            }
+        }
+        "manual_update_required" => {
+            assert_eq!(out["ok"], true, "vector {}", vec.id);
+            assert_eq!(out["status"], "manual_update_required", "vector {}", vec.id);
+            assert!(out["target"].is_null());
+            assert!(out["up_to_date"].is_null());
+            assert_eq!(
+                out["manual_update"]["min_updater_version"].as_str(),
+                vec.expected_min_updater_version.as_deref()
+            );
+        }
+        "error" => {
+            assert_eq!(out["ok"], false, "vector {}", vec.id);
+            assert_eq!(
+                out["error"].as_str(),
+                vec.expected_error.as_deref(),
+                "vector {}",
+                vec.id
+            );
+            let expected_next = vec
+                .expected_persisted_state
+                .as_ref()
+                .map_or(Value::Null, |cs| expected_state_json(fixtures, cs));
+            assert_eq!(
+                out["next_state"], expected_next,
+                "vector {} FFI persisted error next_state mismatch",
+                vec.id
+            );
+        }
+        other => panic!("unexpected expected_outcome {other}"),
+    }
+}
+
 #[test]
 fn ffi_passes_all_shared_metadata_vectors() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -163,15 +267,10 @@ fn ffi_passes_all_shared_metadata_vectors() {
     let file: TufPqCaseFile = serde_json::from_str(&raw).unwrap();
 
     for vec in &file.metadata_vectors {
-        let cached_state = vec.cached_state.as_ref().map(|cs| {
-            json!({
-                "genesis_sha256": cs.genesis_sha256,
-                "root_json": fixture(&file.fixtures, &cs.root_fixture),
-                "timestamp_json": cs.timestamp_fixture.as_ref().map(|k| fixture(&file.fixtures, k)),
-                "snapshot_json": cs.snapshot_fixture.as_ref().map(|k| fixture(&file.fixtures, k)),
-                "targets_json": cs.targets_fixture.as_ref().map(|k| fixture(&file.fixtures, k)),
-            })
-        });
+        let cached_state = vec
+            .cached_state
+            .as_ref()
+            .map(|cs| expected_state_json(&file.fixtures, cs));
 
         let req = json!({
             "op": "release_verify.verify_metadata",
@@ -201,54 +300,6 @@ fn ffi_passes_all_shared_metadata_vectors() {
         });
 
         let resp = ffi_call(&req);
-        assert_eq!(resp["op"], "release_verify.verify_metadata");
-        assert_eq!(resp["rules"], 1);
-        match vec.expected_outcome.as_str() {
-            "verified" => {
-                assert_eq!(resp["output"]["ok"], true, "vector {}", vec.id);
-                assert_eq!(resp["output"]["status"], "verified", "vector {}", vec.id);
-                assert!(resp["output"]["target"].is_object());
-                assert!(resp["output"]["manual_update"].is_null());
-                assert_eq!(
-                    resp["output"]["root_version"],
-                    vec.expected_root_version.unwrap().to_string()
-                );
-                assert_eq!(
-                    resp["output"]["timestamp_version"],
-                    vec.expected_timestamp_version.unwrap().to_string()
-                );
-                assert_eq!(
-                    resp["output"]["snapshot_version"],
-                    vec.expected_snapshot_version.unwrap().to_string()
-                );
-                assert_eq!(
-                    resp["output"]["targets_version"],
-                    vec.expected_targets_version.unwrap().to_string()
-                );
-            }
-            "manual_update_required" => {
-                assert_eq!(resp["output"]["ok"], true, "vector {}", vec.id);
-                assert_eq!(
-                    resp["output"]["status"], "manual_update_required",
-                    "vector {}",
-                    vec.id
-                );
-                assert!(resp["output"]["target"].is_null());
-                assert_eq!(
-                    resp["output"]["manual_update"]["min_updater_version"].as_str(),
-                    vec.expected_min_updater_version.as_deref()
-                );
-            }
-            "error" => {
-                assert_eq!(resp["output"]["ok"], false, "vector {}", vec.id);
-                assert_eq!(
-                    resp["output"]["error"].as_str(),
-                    vec.expected_error.as_deref(),
-                    "vector {}",
-                    vec.id
-                );
-            }
-            other => panic!("unexpected expected_outcome {other}"),
-        }
+        assert_ffi_metadata_outcome(&file.fixtures, vec, &resp);
     }
 }

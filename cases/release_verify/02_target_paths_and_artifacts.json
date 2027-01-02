@@ -137,6 +137,22 @@
       "id": "reject_repo_segment_mismatch",
       "path": "stable/keepasswm-android/2.8.0-wm.12/app.apk",
       "repo": "keepasswm-desktop"
+    },
+    {
+      "channel": "stable",
+      "expected_error": "invalid_target_path",
+      "expected_ok": false,
+      "id": "reject_too_few_segments",
+      "path": "stable/keepasswm-desktop/app.AppImage",
+      "repo": "keepasswm-desktop"
+    },
+    {
+      "channel": "stable",
+      "expected_error": "invalid_target_path",
+      "expected_ok": false,
+      "id": "reject_extra_path_segment",
+      "path": "stable/keepasswm-desktop/2.8.0-wm.12/nested/app.AppImage",
+      "repo": "keepasswm-desktop"
     }
   ]
 }

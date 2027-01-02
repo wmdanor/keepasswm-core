@@ -206,6 +206,12 @@ impl VerifiedTargetDto {
 }
 
 #[derive(Debug, Serialize)]
+struct UpToDateDto {
+    version: String,
+    monotonic_build: String,
+}
+
+#[derive(Debug, Serialize)]
 struct ManualUpdateDto {
     min_updater_version: String,
     target_version: String,
@@ -216,6 +222,7 @@ struct VerifyMetadataOkDto {
     ok: bool,
     status: &'static str,
     target: Option<VerifiedTargetDto>,
+    up_to_date: Option<UpToDateDto>,
     manual_update: Option<ManualUpdateDto>,
     next_state: ChannelStateDto,
     root_version: String,
@@ -228,7 +235,11 @@ struct VerifyMetadataOkDto {
 #[serde(untagged)]
 enum VerifyMetadataResponse {
     Ok(Box<VerifyMetadataOkDto>),
-    Err { ok: bool, error: &'static str },
+    Err {
+        ok: bool,
+        error: &'static str,
+        next_state: Option<ChannelStateDto>,
+    },
 }
 
 #[derive(Debug, Deserialize)]
@@ -272,42 +283,71 @@ enum VerifyArtifactResponse {
 }
 
 /// Handle `release_verify.verify_metadata` (`rules: 1`).
+///
+/// Whenever `next_state` is non-null in the JSON output (including on `up_to_date`,
+/// `manual_update_required`, or `ok: false` errors), callers MUST atomically persist `next_state`
+/// to local disk before surfacing the outcome so verified root revocations and anti-rollback
+/// metadata version floors are never lost.
 pub fn handle_verify_metadata(raw_input: &str) -> Result<Vec<u8>, Status> {
     let req: VerifyMetadataRequest = deserialize_json_object(raw_input)?;
-    let domain_result = convert_metadata_request(req).and_then(|input| verify_metadata(&input));
-    let response = match domain_result {
-        Ok(out) => {
-            let (status, target, manual_update) = match out.status {
-                VerifyStatus::Verified(t) => {
-                    ("verified", Some(VerifiedTargetDto::from_domain(t)), None)
-                }
-                VerifyStatus::ManualUpdateRequired {
-                    min_updater_version,
-                    target_version,
-                } => (
-                    "manual_update_required",
-                    None,
-                    Some(ManualUpdateDto {
-                        min_updater_version,
-                        target_version,
-                    }),
-                ),
-            };
-            VerifyMetadataResponse::Ok(Box::new(VerifyMetadataOkDto {
-                ok: true,
-                status,
-                target,
-                manual_update,
-                next_state: ChannelStateDto::from_domain(out.next_state),
-                root_version: out.root_version.get().to_string(),
-                timestamp_version: out.timestamp_version.get().to_string(),
-                snapshot_version: out.snapshot_version.get().to_string(),
-                targets_version: out.targets_version.get().to_string(),
-            }))
-        }
+    let response = match convert_metadata_request(req) {
         Err(err) => VerifyMetadataResponse::Err {
             ok: false,
             error: err.as_str(),
+            next_state: None,
+        },
+        Ok(input) => match verify_metadata(&input) {
+            Ok(out) => {
+                let (status, target, up_to_date, manual_update) = match out.status {
+                    VerifyStatus::Verified(t) => (
+                        "verified",
+                        Some(VerifiedTargetDto::from_domain(t)),
+                        None,
+                        None,
+                    ),
+                    VerifyStatus::UpToDate {
+                        version,
+                        monotonic_build,
+                    } => (
+                        "up_to_date",
+                        None,
+                        Some(UpToDateDto {
+                            version,
+                            monotonic_build: monotonic_build.get().to_string(),
+                        }),
+                        None,
+                    ),
+                    VerifyStatus::ManualUpdateRequired {
+                        min_updater_version,
+                        target_version,
+                    } => (
+                        "manual_update_required",
+                        None,
+                        None,
+                        Some(ManualUpdateDto {
+                            min_updater_version,
+                            target_version,
+                        }),
+                    ),
+                };
+                VerifyMetadataResponse::Ok(Box::new(VerifyMetadataOkDto {
+                    ok: true,
+                    status,
+                    target,
+                    up_to_date,
+                    manual_update,
+                    next_state: ChannelStateDto::from_domain(out.next_state),
+                    root_version: out.root_version.get().to_string(),
+                    timestamp_version: out.timestamp_version.get().to_string(),
+                    snapshot_version: out.snapshot_version.get().to_string(),
+                    targets_version: out.targets_version.get().to_string(),
+                }))
+            }
+            Err(err) => VerifyMetadataResponse::Err {
+                ok: false,
+                error: err.error.as_str(),
+                next_state: err.next_state.map(|s| ChannelStateDto::from_domain(*s)),
+            },
         },
     };
     serialize_response(

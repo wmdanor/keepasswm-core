@@ -1881,6 +1881,7 @@ def _validate_rv_tuf_pq_file(path: Path, data: dict[str, Any]) -> int:
                 "expected_snapshot_version",
                 "expected_targets_version",
                 "expected_min_updater_version",
+                "expected_persisted_state",
             },
             ctx,
         )
@@ -1903,29 +1904,30 @@ def _validate_rv_tuf_pq_file(path: Path, data: dict[str, Any]) -> int:
             k in fixtures for k in vec["fetched_root_update_fixtures"]
         ):
             raise ValidationError(f"{ctx}: invalid fetched_root_update_fixtures")
-        cs = vec["cached_state"]
-        if cs is not None:
-            if not isinstance(cs, dict):
-                raise ValidationError(f"{ctx}.cached_state: must be object or null")
-            _require_exact_keys(
-                cs,
-                {
-                    "genesis_sha256",
-                    "root_fixture",
-                    "timestamp_fixture",
-                    "snapshot_fixture",
-                    "targets_fixture",
-                },
-                f"{ctx}.cached_state",
-            )
-            _check_digest(cs["genesis_sha256"], f"{ctx}.cached_state.genesis_sha256")
-            if cs["root_fixture"] not in fixtures:
-                raise ValidationError(f"{ctx}.cached_state: unknown root_fixture")
-            for k in ("timestamp_fixture", "snapshot_fixture", "targets_fixture"):
-                if cs[k] is not None and cs[k] not in fixtures:
-                    raise ValidationError(f"{ctx}.cached_state: unknown {k}")
+        for state_field in ("cached_state", "expected_persisted_state"):
+            cs = vec[state_field]
+            if cs is not None:
+                if not isinstance(cs, dict):
+                    raise ValidationError(f"{ctx}.{state_field}: must be object or null")
+                _require_exact_keys(
+                    cs,
+                    {
+                        "genesis_sha256",
+                        "root_fixture",
+                        "timestamp_fixture",
+                        "snapshot_fixture",
+                        "targets_fixture",
+                    },
+                    f"{ctx}.{state_field}",
+                )
+                _check_digest(cs["genesis_sha256"], f"{ctx}.{state_field}.genesis_sha256")
+                if cs["root_fixture"] not in fixtures:
+                    raise ValidationError(f"{ctx}.{state_field}: unknown root_fixture")
+                for k in ("timestamp_fixture", "snapshot_fixture", "targets_fixture"):
+                    if cs[k] is not None and cs[k] not in fixtures:
+                        raise ValidationError(f"{ctx}.{state_field}: unknown {k}")
         outcome = vec["expected_outcome"]
-        if outcome not in ("verified", "manual_update_required", "error"):
+        if outcome not in ("verified", "up_to_date", "manual_update_required", "error"):
             raise ValidationError(f"{ctx}.expected_outcome: invalid outcome {outcome!r}")
         if outcome == "error":
             if vec["expected_error"] not in RELEASE_VERIFY_ERRORS:
@@ -1965,7 +1967,8 @@ def _validate_rv_nist_acvp_and_interop_file(path: Path, data: dict[str, Any]) ->
             raise ValidationError(f"{path.name}: {label} must be non-empty list")
 
     seen: set[str] = set()
-    acvp_coverage: set[tuple[str, bool, bool]] = set()
+    acvp_pure_coverage: set[tuple[str, bool, bool]] = set()
+    acvp_prehash_coverage: set[str] = set()
     for i, vec in enumerate(acvp_vecs):
         ctx = f"{path.name}:nist_acvp_vectors[{i}]"
         if not isinstance(vec, dict):
@@ -2004,8 +2007,9 @@ def _validate_rv_nist_acvp_and_interop_file(path: Path, data: dict[str, Any]) ->
         alg = vec["algorithm"]
         if alg not in ("ML-DSA-87", "SLH-DSA-SHAKE-256s"):
             raise ValidationError(f"{ctx}.algorithm: unexpected algorithm {alg!r}")
-        if vec["mode"] != "external_pure":
-            raise ValidationError(f"{ctx}.mode: expected 'external_pure', got {vec['mode']!r}")
+        mode = vec["mode"]
+        if mode not in ("external_pure", "external_prehash"):
+            raise ValidationError(f"{ctx}.mode: unexpected mode {mode!r}")
         for hfield in ("pk_hex", "message_hex", "context_hex", "signature_hex"):
             if not isinstance(vec[hfield], str) or not EVEN_HEX_RE.match(vec[hfield]):
                 raise ValidationError(f"{ctx}.{hfield}: must be lowercase even-length hex")
@@ -2017,16 +2021,25 @@ def _validate_rv_nist_acvp_and_interop_file(path: Path, data: dict[str, Any]) ->
             raise ValidationError(f"{ctx}.signature_hex: expected {exp_sig_len} bytes")
         if not _is_bool(vec["expected_valid"]):
             raise ValidationError(f"{ctx}.expected_valid: must be bool")
-        acvp_coverage.add((alg, vec["context_hex"] == "", vec["expected_valid"]))
+        if mode == "external_pure":
+            acvp_pure_coverage.add((alg, vec["context_hex"] == "", vec["expected_valid"]))
+        else:
+            if vec["expected_valid"]:
+                raise ValidationError(f"{ctx}.expected_valid: external_prehash must be false")
+            acvp_prehash_coverage.add(alg)
 
     for alg in ("ML-DSA-87", "SLH-DSA-SHAKE-256s"):
         for empty_ctx in (True, False):
             for expected_valid in (True, False):
-                if (alg, empty_ctx, expected_valid) not in acvp_coverage:
+                if (alg, empty_ctx, expected_valid) not in acvp_pure_coverage:
                     raise ValidationError(
-                        f"{path.name}: missing NIST ACVP coverage for "
+                        f"{path.name}: missing NIST ACVP pure coverage for "
                         f"({alg}, empty_ctx={empty_ctx}, expected_valid={expected_valid})"
                     )
+        if alg not in acvp_prehash_coverage:
+            raise ValidationError(
+                f"{path.name}: missing NIST ACVP external_prehash negative vector for {alg}"
+            )
 
     for i, vec in enumerate(rfc_vecs):
         ctx = f"{path.name}:rfc_spki_vectors[{i}]"

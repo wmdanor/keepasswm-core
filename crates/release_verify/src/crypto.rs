@@ -36,12 +36,35 @@ pub const SLH_DSA_SHAKE_256S_SIGNATURE_LEN: usize = 29_792;
 #[derive(Debug, Clone)]
 pub enum VerifiedKey {
     /// Pure FIPS 204 `ML-DSA-87` verifying key (boxed to keep enum stack size compact).
-    MlDsa87(Box<ml_dsa::VerifyingKey<MlDsa87>>),
+    MlDsa87 {
+        /// Parsed FIPS 204 verifying key.
+        vk: Box<ml_dsa::VerifyingKey<MlDsa87>>,
+        /// Canonical 2,592-byte raw FIPS 204 public key bytes for alias detection.
+        raw_bytes: Box<[u8]>,
+    },
     /// Pure FIPS 205 `SLH-DSA-SHAKE-256s` verifying key.
-    SlhDsaShake256s(slh_dsa::VerifyingKey<Shake256s>),
+    SlhDsaShake256s {
+        /// Parsed FIPS 205 verifying key.
+        vk: slh_dsa::VerifyingKey<Shake256s>,
+        /// Canonical 64-byte raw FIPS 205 public key bytes for alias detection.
+        raw_bytes: [u8; SLH_DSA_SHAKE_256S_PUBLIC_KEY_LEN],
+    },
     /// Unrecognized future scheme preserved for fail-closed agility; never counts toward
     /// threshold or PQ family coverage.
     UnknownFuture,
+}
+
+impl VerifiedKey {
+    /// Return the canonical `(scheme, raw_public_key_bytes)` identity for known Policy v1 keys.
+    fn public_key_identity(&self) -> Option<(KeyScheme, &[u8])> {
+        match self {
+            Self::MlDsa87 { raw_bytes, .. } => Some((KeyScheme::MlDsa87V1, raw_bytes.as_ref())),
+            Self::SlhDsaShake256s { raw_bytes, .. } => {
+                Some((KeyScheme::KpwmSlhDsaShake256sV1, raw_bytes.as_slice()))
+            }
+            Self::UnknownFuture => None,
+        }
+    }
 }
 
 /// Construct the exact 68-byte TAP 21 v1 pre-signing byte string:
@@ -146,26 +169,36 @@ pub fn parse_verified_key(
         return Err(VerifyError::InvalidPublicKey);
     }
 
+    let raw_key_bytes = spki
+        .subject_public_key
+        .as_bytes()
+        .ok_or(VerifyError::InvalidPublicKey)?;
+
     match parsed_scheme {
         KeyScheme::MlDsa87V1 => {
             // `VerifyingKey::<MlDsa87>::try_from(spki)` enforces OID `id-ml-dsa-87`,
             // absent parameters, zero unused bitstring bits, and exact 2,592-byte key length.
             let vk = ml_dsa::VerifyingKey::<MlDsa87>::try_from(spki)
                 .map_err(|_| VerifyError::InvalidPublicKey)?;
-            Ok(VerifiedKey::MlDsa87(Box::new(vk)))
+            Ok(VerifiedKey::MlDsa87 {
+                vk: Box::new(vk),
+                raw_bytes: raw_key_bytes.to_vec().into_boxed_slice(),
+            })
         }
         KeyScheme::KpwmSlhDsaShake256sV1 => {
             if spki.algorithm.oid != OID_SLH_DSA_SHAKE_256S {
                 return Err(VerifyError::InvalidPublicKey);
             }
-            let raw_key_bytes = spki
-                .subject_public_key
-                .as_bytes()
-                .ok_or(VerifyError::InvalidPublicKey)?;
-            // `VerifyingKey::<Shake256s>::try_from` enforces exact 64-byte key length.
-            let vk = slh_dsa::VerifyingKey::<Shake256s>::try_from(raw_key_bytes)
+            let raw_arr: [u8; SLH_DSA_SHAKE_256S_PUBLIC_KEY_LEN] = raw_key_bytes
+                .try_into()
                 .map_err(|_| VerifyError::InvalidPublicKey)?;
-            Ok(VerifiedKey::SlhDsaShake256s(vk))
+            // `VerifyingKey::<Shake256s>::try_from` enforces exact 64-byte key length.
+            let vk = slh_dsa::VerifyingKey::<Shake256s>::try_from(raw_arr.as_slice())
+                .map_err(|_| VerifyError::InvalidPublicKey)?;
+            Ok(VerifiedKey::SlhDsaShake256s {
+                vk,
+                raw_bytes: raw_arr,
+            })
         }
     }
 }
@@ -177,7 +210,7 @@ fn verify_single_signature(
 ) -> Result<Option<PqFamily>, VerifyError> {
     match key {
         VerifiedKey::UnknownFuture => Ok(None),
-        VerifiedKey::MlDsa87(vk) => {
+        VerifiedKey::MlDsa87 { vk, .. } => {
             let sig_bytes = base16ct::lower::decode_vec(sig_hex)
                 .map_err(|_| VerifyError::InvalidSignatureFormat)?;
             if sig_bytes.len() != ML_DSA_87_SIGNATURE_LEN {
@@ -191,7 +224,7 @@ fn verify_single_signature(
                 Ok(None)
             }
         }
-        VerifiedKey::SlhDsaShake256s(vk) => {
+        VerifiedKey::SlhDsaShake256s { vk, .. } => {
             let sig_bytes = base16ct::lower::decode_vec(sig_hex)
                 .map_err(|_| VerifyError::InvalidSignatureFormat)?;
             if sig_bytes.len() != SLH_DSA_SHAKE_256S_SIGNATURE_LEN {
@@ -212,13 +245,16 @@ fn verify_single_signature(
 /// (`rules/release-signing.md` Section 2.1):
 /// - `role.threshold >= 2`
 /// - Zero duplicate `keyid` entries anywhere in `signatures` (hard-rejected)
+/// - Zero aliased public keys (same `(scheme, raw_public_key_bytes)` under distinct `keyid`s)
+///   within `role.keyids` (hard-rejected)
 /// - At least `role.threshold` valid signatures from distinct keys authorized in `role.keyids`
 /// - Verified signatures MUST include at least one `Lattice` (`ML-DSA-87`) AND at least one
 ///   `HashBased` (`SLH-DSA-SHAKE-256s`) signature.
 ///
 /// # Errors
-/// Returns [`VerifyError::DuplicateSignatureKeyId`], [`VerifyError::InvalidSignatureFormat`],
-/// [`VerifyError::InsufficientRoleThreshold`], or [`VerifyError::DualFamilyRequired`].
+/// Returns [`VerifyError::DuplicateSignatureKeyId`], [`VerifyError::InvalidKeyId`],
+/// [`VerifyError::InvalidSignatureFormat`], [`VerifyError::InsufficientRoleThreshold`], or
+/// [`VerifyError::DualFamilyRequired`].
 pub fn verify_role_signatures(
     canonical_signed: &[u8],
     signatures: &[SignatureEntry],
@@ -234,6 +270,18 @@ pub fn verify_role_signatures(
     for entry in signatures {
         if !seen_sig_keyids.insert(entry.keyid) {
             return Err(VerifyError::DuplicateSignatureKeyId);
+        }
+    }
+
+    // Hard-reject duplicate underlying public keys within the role's authorized key set so a single
+    // key registered under two distinct `keyid`s (e.g., via different PEM line wrapping or extra
+    // key-object fields) can never count twice toward `role.threshold`.
+    let mut seen_role_pubkeys = BTreeSet::new();
+    for kid in &role.keyids {
+        if let Some(identity) = keys.get(kid).and_then(VerifiedKey::public_key_identity)
+            && !seen_role_pubkeys.insert(identity)
+        {
+            return Err(VerifyError::InvalidKeyId);
         }
     }
 
@@ -337,7 +385,7 @@ mod tests {
             let sc = rfc_vec["scheme"].as_str().unwrap();
             let pem = rfc_vec["public_pem"].as_str().unwrap();
             let key = parse_verified_key(kt, sc, pem).unwrap();
-            assert!(matches!(key, VerifiedKey::MlDsa87(_)));
+            assert!(matches!(key, VerifiedKey::MlDsa87 { .. }));
         }
 
         for sig_vec in doc["independent_tap21_signature_vectors"]
@@ -362,5 +410,77 @@ mod tests {
                 "internal verify_single_signature mismatch for {id}"
             );
         }
+    }
+
+    #[test]
+    fn verify_role_signatures_rejects_aliased_public_keys_under_distinct_keyids() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../cases/release_verify/04_nist_acvp_and_interop_vectors.json");
+        let raw = std::fs::read_to_string(path).unwrap();
+        let doc: serde_json::Value = serde_json::from_str(&raw).unwrap();
+
+        let tap21 = doc["independent_tap21_signature_vectors"]
+            .as_array()
+            .unwrap();
+        let ml_vec = tap21
+            .iter()
+            .find(|v| v["id"] == "openssl403_tap21_mldsa87_valid")
+            .unwrap();
+        let slh_vec = tap21
+            .iter()
+            .find(|v| v["id"] == "circl_v165_tap21_slhdsa_shake256s_valid")
+            .unwrap();
+
+        let ml_key = parse_verified_key(
+            ml_vec["keytype"].as_str().unwrap(),
+            ml_vec["scheme"].as_str().unwrap(),
+            ml_vec["public_pem"].as_str().unwrap(),
+        )
+        .unwrap();
+        let slh_key = parse_verified_key(
+            slh_vec["keytype"].as_str().unwrap(),
+            slh_vec["scheme"].as_str().unwrap(),
+            slh_vec["public_pem"].as_str().unwrap(),
+        )
+        .unwrap();
+
+        // Direct checks on `public_key_identity` for all VerifiedKey variants.
+        let (ml_scheme, ml_raw) = ml_key.public_key_identity().unwrap();
+        assert_eq!(ml_scheme, KeyScheme::MlDsa87V1);
+        assert_eq!(ml_raw.len(), ML_DSA_87_PUBLIC_KEY_LEN);
+
+        let (slh_scheme, slh_raw) = slh_key.public_key_identity().unwrap();
+        assert_eq!(slh_scheme, KeyScheme::KpwmSlhDsaShake256sV1);
+        assert_eq!(slh_raw.len(), SLH_DSA_SHAKE_256S_PUBLIC_KEY_LEN);
+
+        assert!(VerifiedKey::UnknownFuture.public_key_identity().is_none());
+
+        let kid_a = KeyId::parse(&"11".repeat(32)).unwrap();
+        let kid_alias = KeyId::parse(&"22".repeat(32)).unwrap();
+        let kid_other = KeyId::parse(&"33".repeat(32)).unwrap();
+
+        // 1. Aliased ML-DSA-87 public key under two distinct keyids in a threshold=3 role.
+        let mut keys_ml_alias = BTreeMap::new();
+        keys_ml_alias.insert(kid_a, ml_key.clone());
+        keys_ml_alias.insert(kid_alias, ml_key.clone());
+        keys_ml_alias.insert(kid_other, slh_key.clone());
+        let role_t3 = RoleSpec {
+            keyids: BTreeSet::from([kid_a, kid_alias, kid_other]),
+            threshold: 3,
+        };
+        assert_eq!(
+            verify_role_signatures(b"{}", &[], &role_t3, &keys_ml_alias),
+            Err(VerifyError::InvalidKeyId)
+        );
+
+        // 2. Aliased SLH-DSA-SHAKE-256s public key under two distinct keyids in a threshold=3 role.
+        let mut keys_slh_alias = BTreeMap::new();
+        keys_slh_alias.insert(kid_a, slh_key.clone());
+        keys_slh_alias.insert(kid_alias, slh_key);
+        keys_slh_alias.insert(kid_other, ml_key);
+        assert_eq!(
+            verify_role_signatures(b"{}", &[], &role_t3, &keys_slh_alias),
+            Err(VerifyError::InvalidKeyId)
+        );
     }
 }

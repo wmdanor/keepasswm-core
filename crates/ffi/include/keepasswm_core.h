@@ -49,6 +49,16 @@ typedef int32_t kpwm_status_t;
  * runtimes, binary buffers use strict RFC 4648 standard Base64, and SHA-256 digests use
  * 64-char lowercase ASCII hex.
  *
+ * Persistence contract for "release_verify.verify_metadata":
+ *   On KPWM_STATUS_OK, the JSON output carries either:
+ *     - "ok": true, "status": "verified" | "up_to_date" | "manual_update_required",
+ *       and a non-null "next_state" object; OR
+ *     - "ok": false, "error": "<static_code>", and "next_state": <object or null>.
+ *   Whenever "next_state" is non-null (including on "up_to_date", "manual_update_required",
+ *   and "ok": false errors after a completed TUF persist point), callers MUST atomically
+ *   persist "next_state" to local disk before surfacing the result so verified root
+ *   revocations and anti-rollback metadata version floors are never lost.
+ *
  * Parameters:
  *   input_ptr - Pointer to UTF-8 JSON request bytes (must be non-NULL).
  *   input_len - Length of input_ptr in bytes (must be in 1..=KPWM_MAX_INPUT_BYTES).

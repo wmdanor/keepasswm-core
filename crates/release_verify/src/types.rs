@@ -1,3 +1,5 @@
+use std::fmt;
+
 use ctutils::CtEq;
 use sha2::{Digest, Sha256};
 
@@ -147,7 +149,7 @@ pub enum PqFamily {
 }
 
 /// Allowlisted Policy v1 TUF signature schemes (`rules/release-signing.md` Section 3.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum KeyScheme {
     /// TAP 21 v1 pure FIPS 204 `ML-DSA-87` (`keytype: "ml-dsa"`, `scheme: "ml-dsa-87/1"`).
     MlDsa87V1,
@@ -268,7 +270,7 @@ impl TargetPath {
             count = count.saturating_add(1);
         }
 
-        if count < 4 {
+        if count != 4 {
             return Err(VerifyError::InvalidTargetPath);
         }
         if first_seg != expected_channel.as_str() {
@@ -385,8 +387,17 @@ pub struct VerifiedTarget {
 pub enum VerifyStatus {
     /// Target is cryptographically verified and eligible for automatic download/install.
     Verified(VerifiedTarget),
+    /// Metadata is verified and matches the currently installed release (`allow_same_version == false`):
+    /// caller MUST still atomically persist `next_state` and MUST NOT re-download or reinstall.
+    UpToDate {
+        /// Verified target `SemVer` version matching the installed release.
+        version: String,
+        /// Verified target monotonic build counter matching the installed release.
+        monotonic_build: MonotonicBuild,
+    },
     /// Metadata is verified, but `installed_version < custom.min_updater_version`:
-    /// caller MUST refuse automatic installation and direct the user to a manual update.
+    /// caller MUST atomically persist `next_state`, refuse automatic installation, and direct the
+    /// user to a manual update.
     ManualUpdateRequired {
         /// Minimum updater `SemVer` required by `custom.min_updater_version`.
         min_updater_version: String,
@@ -401,7 +412,7 @@ pub enum VerifyStatus {
 /// strictly BEFORE downloading, verifying, installing, or launching any binary artifact.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifyMetadataOutput {
-    /// Step 6 verification outcome (`Verified` or `ManualUpdateRequired`).
+    /// Step 6 verification outcome (`Verified`, `UpToDate`, or `ManualUpdateRequired`).
     pub status: VerifyStatus,
     /// New verified atomic per-channel TUF state to persist before touching any binary.
     pub next_state: ChannelState,
@@ -414,6 +425,28 @@ pub struct VerifyMetadataOutput {
     /// Active verified `targets.json` version number (`T`).
     pub targets_version: TufVersion,
 }
+
+/// Verification failure returned by [`crate::verify_metadata`], preserving the latest verified
+/// per-channel TUF state from the last completed persist point (TUF v1.0.37 §4.2).
+///
+/// If `next_state` is `Some(state)`, callers MUST atomically persist `state` to local disk BEFORE
+/// surfacing `error` so verified root revocations and anti-rollback metadata floors are never lost.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifyMetadataError {
+    /// Static verification error code explaining why verification stopped.
+    pub error: VerifyError,
+    /// Latest verified atomic per-channel TUF state to persist, or `None` if no state transition
+    /// completed before the error occurred.
+    pub next_state: Option<Box<ChannelState>>,
+}
+
+impl fmt::Display for VerifyMetadataError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.error.as_str())
+    }
+}
+
+impl std::error::Error for VerifyMetadataError {}
 
 /// Input for verifying a complete Root rotation chain (`1.root.json -> ... -> N.root.json`).
 #[derive(Debug, Clone, PartialEq, Eq)]

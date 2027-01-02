@@ -8,118 +8,172 @@ use crate::metadata::{
 };
 use crate::types::{
     ChannelState, MAX_ROOT_ROTATIONS, MAX_SNAPSHOT_BYTES, MAX_TARGETS_BYTES, Sha256Hex, TargetPath,
-    TufVersion, VerifiedRootChain, VerifiedTarget, VerifyMetadataInput, VerifyMetadataOutput,
-    VerifyRootChainInput, VerifyStatus,
+    TufVersion, VerifiedRootChain, VerifiedTarget, VerifyMetadataError, VerifyMetadataInput,
+    VerifyMetadataOutput, VerifyRootChainInput, VerifyStatus,
 };
+
+struct ChannelStateTracker {
+    genesis_sha256: Sha256Hex,
+    root: ParsedRoot,
+    root_raw: String,
+    ts_raw: Option<String>,
+    snap_raw: Option<String>,
+    targets_raw: Option<String>,
+    persisted: Option<ChannelState>,
+}
+
+impl ChannelStateTracker {
+    fn snapshot(&self) -> ChannelState {
+        ChannelState {
+            genesis_sha256: self.genesis_sha256,
+            root_json: self.root_raw.clone(),
+            timestamp_json: self.ts_raw.clone(),
+            snapshot_json: self.snap_raw.clone(),
+            targets_json: self.targets_raw.clone(),
+        }
+    }
+
+    fn record_persist_point(&mut self) {
+        self.persisted = Some(self.snapshot());
+    }
+
+    fn fail(&self, error: VerifyError) -> VerifyMetadataError {
+        VerifyMetadataError {
+            error,
+            next_state: self.persisted.clone().map(Box::new),
+        }
+    }
+}
+
+const fn fail_without_state(error: VerifyError) -> VerifyMetadataError {
+    VerifyMetadataError {
+        error,
+        next_state: None,
+    }
+}
 
 /// Execute the full deterministic TUF v1.0.37 + Dual-Family PQ verification pipeline
 /// (`rules/release-signing.md` Section 4.2, Steps 1–6).
 ///
 /// Pure and I/O-free: caller supplies `now_utc`, embedded root anchor, optional cached per-channel
 /// state, and fetched metadata payloads. Callers MUST atomically persist `output.next_state`
-/// strictly before downloading, verifying, or installing any artifact.
+/// strictly before downloading, verifying, or installing any artifact—and on error, MUST
+/// atomically persist `err.next_state` whenever it is `Some(...)` so verified root revocations and
+/// anti-rollback metadata version floors are never lost.
 ///
 /// # Errors
-/// Fails closed with the exact [`VerifyError`] variant on any signature, dual-family, expiry,
-/// rollback, path, channel, metadata, or anti-downgrade violation.
-pub fn verify_metadata(input: &VerifyMetadataInput) -> Result<VerifyMetadataOutput, VerifyError> {
+/// Fails closed with [`VerifyMetadataError`] carrying the exact [`VerifyError`] variant and the
+/// latest verified `next_state` from the last completed TUF persist point, if any.
+pub fn verify_metadata(
+    input: &VerifyMetadataInput,
+) -> Result<VerifyMetadataOutput, VerifyMetadataError> {
     // Step 1: Load and verify embedded Root anchor, validate genesis binding, and establish K.
-    let embedded_root = parse_and_self_verify_root(&input.embedded_root_json)?;
+    let embedded_root =
+        parse_and_self_verify_root(&input.embedded_root_json).map_err(fail_without_state)?;
     verify_genesis_if_v1(
         &embedded_root,
         &input.embedded_root_json,
         &input.embedded_genesis_sha256,
-    )?;
+    )
+    .map_err(fail_without_state)?;
 
-    let (
-        mut current_root,
-        mut current_root_raw,
-        mut cached_ts_raw,
-        mut cached_snap_raw,
-        mut cached_targets_raw,
-    ) = bootstrap_root_state(input, embedded_root)?;
+    let mut state = bootstrap_root_state(input, embedded_root).map_err(fail_without_state)?;
 
     // Step 2: Process sequential Root rotations K+1 .. N with atomic operational cache clearing.
     if input.fetched_root_updates.len() > MAX_ROOT_ROTATIONS {
-        return Err(VerifyError::TooManyRootRotations);
+        return Err(state.fail(VerifyError::TooManyRootRotations));
     }
     for next_root_raw in &input.fetched_root_updates {
-        let expected_version = current_root.version.checked_next()?;
-        let next_root = parse_root_metadata(next_root_raw)?;
+        let expected_version = state
+            .root
+            .version
+            .checked_next()
+            .map_err(|e| state.fail(e))?;
+        let next_root = parse_root_metadata(next_root_raw).map_err(|e| state.fail(e))?;
         if next_root.version != expected_version {
-            return Err(VerifyError::RootVersionGap);
+            return Err(state.fail(VerifyError::RootVersionGap));
         }
         verify_role_signatures(
             &next_root.canonical_signed,
             &next_root.signatures,
-            &current_root.root_role,
-            &current_root.keys,
-        )?;
+            &state.root.root_role,
+            &state.root.keys,
+        )
+        .map_err(|e| state.fail(e))?;
         verify_role_signatures(
             &next_root.canonical_signed,
             &next_root.signatures,
             &next_root.root_role,
             &next_root.keys,
-        )?;
+        )
+        .map_err(|e| state.fail(e))?;
         invalidate_caches_on_root_change(
-            &current_root,
+            &state.root,
             &next_root,
-            &mut cached_ts_raw,
-            &mut cached_snap_raw,
-            &mut cached_targets_raw,
+            &mut state.ts_raw,
+            &mut state.snap_raw,
+            &mut state.targets_raw,
         );
-        current_root = next_root;
-        current_root_raw.clone_from(next_root_raw);
+        state.root = next_root;
+        state.root_raw.clone_from(next_root_raw);
+        state.record_persist_point();
     }
 
     // Unconditional final Root expiry check (executes even when N == K with zero rotations).
-    if current_root.expires <= input.now_utc {
-        return Err(VerifyError::RootExpired);
+    if state.root.expires <= input.now_utc {
+        return Err(state.fail(VerifyError::RootExpired));
     }
 
-    // Step 3: Verify Timestamp (including equal-version retention + unconditional expiry check).
-    let (active_ts, active_ts_raw, trusted_cached_snap) = verify_timestamp_step(
-        &current_root,
+    // Step 3: Verify & persist Timestamp (equal-version retention + unconditional expiry check).
+    let (active_ts, new_ts_raw, trusted_cached_snap) = verify_timestamp_step(
+        &state.root,
         &input.fetched_timestamp_json,
-        cached_ts_raw.as_deref(),
-        cached_snap_raw.as_deref(),
+        state.ts_raw.as_deref(),
+        state.snap_raw.as_deref(),
         input.now_utc,
-    )?;
+    )
+    .map_err(|e| state.fail(e))?;
+    if let Some(raw) = new_ts_raw {
+        state.ts_raw = Some(raw);
+        state.record_persist_point();
+    }
 
-    // Step 4: Verify Snapshot (expiry-checked cache reuse or fetched + fast-forward-safe floor).
-    let (active_snap, active_snap_raw) = verify_snapshot_step(
-        &current_root,
+    // Step 4: Verify & persist Snapshot (expiry-checked cache reuse or fetched + fast-forward floor).
+    let (active_snap, new_snap_raw) = verify_snapshot_step(
+        &state.root,
         &active_ts,
         trusted_cached_snap,
-        cached_snap_raw.as_deref(),
+        state.snap_raw.as_deref(),
         input.fetched_snapshot_json.as_deref(),
         input.now_utc,
-    )?;
+    )
+    .map_err(|e| state.fail(e))?;
+    if let Some(raw) = new_snap_raw {
+        state.snap_raw = Some(raw);
+        state.record_persist_point();
+    }
 
-    // Step 5: Verify Targets (expiry-checked cache reuse or fetched; reject v1 delegations).
-    let (active_targets, active_targets_raw) = verify_targets_step(
-        &current_root,
+    // Step 5: Verify & persist Targets (expiry-checked cache reuse or fetched; reject v1 delegations).
+    let (active_targets, new_targets_raw) = verify_targets_step(
+        &state.root,
         &active_snap,
-        cached_targets_raw.as_deref(),
+        state.targets_raw.as_deref(),
         input.fetched_targets_json.as_deref(),
         input.now_utc,
-    )?;
+    )
+    .map_err(|e| state.fail(e))?;
+    if let Some(raw) = new_targets_raw {
+        state.targets_raw = Some(raw);
+        state.record_persist_point();
+    }
 
-    let next_state = ChannelState {
-        genesis_sha256: input.embedded_genesis_sha256,
-        root_json: current_root_raw,
-        timestamp_json: Some(active_ts_raw),
-        snapshot_json: Some(active_snap_raw),
-        targets_json: Some(active_targets_raw),
-    };
-
-    // Step 6: Validate target path, channel, platform, min_updater_version, and monotonic build.
-    let status = verify_target_selection_step(input, &active_targets)?;
+    // Step 6: Validate target path, channel, platform, Android fields, version floor, and updater version.
+    let status = verify_target_selection_step(input, &active_targets).map_err(|e| state.fail(e))?;
 
     Ok(VerifyMetadataOutput {
         status,
-        next_state,
-        root_version: current_root.version,
+        next_state: state.snapshot(),
+        root_version: state.root.version,
         timestamp_version: active_ts.version,
         snapshot_version: active_snap.version,
         targets_version: active_targets.version,
@@ -246,37 +300,37 @@ fn verify_genesis_if_v1(
     Ok(())
 }
 
-type BootstrappedState = (
-    ParsedRoot,
-    String,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-);
-
 fn bootstrap_root_state(
     input: &VerifyMetadataInput,
     embedded_root: ParsedRoot,
-) -> Result<BootstrappedState, VerifyError> {
+) -> Result<ChannelStateTracker, VerifyError> {
     let Some(cached) = &input.cached_state else {
-        return Ok((
-            embedded_root,
-            input.embedded_root_json.clone(),
-            None,
-            None,
-            None,
-        ));
+        let mut tracker = ChannelStateTracker {
+            genesis_sha256: input.embedded_genesis_sha256,
+            root: embedded_root,
+            root_raw: input.embedded_root_json.clone(),
+            ts_raw: None,
+            snap_raw: None,
+            targets_raw: None,
+            persisted: None,
+        };
+        tracker.record_persist_point();
+        return Ok(tracker);
     };
 
     // Subcase C2 / genesis mismatch: wipe all cached state and bootstrap from embedded_root.
     if !cached.genesis_sha256.ct_eq(&input.embedded_genesis_sha256) {
-        return Ok((
-            embedded_root,
-            input.embedded_root_json.clone(),
-            None,
-            None,
-            None,
-        ));
+        let mut tracker = ChannelStateTracker {
+            genesis_sha256: input.embedded_genesis_sha256,
+            root: embedded_root,
+            root_raw: input.embedded_root_json.clone(),
+            ts_raw: None,
+            snap_raw: None,
+            targets_raw: None,
+            persisted: None,
+        };
+        tracker.record_persist_point();
+        return Ok(tracker);
     }
 
     let cached_root = parse_and_self_verify_root(&cached.root_json)?;
@@ -298,21 +352,27 @@ fn bootstrap_root_state(
             &mut snap_raw,
             &mut targets_raw,
         );
-        Ok((
-            embedded_root,
-            input.embedded_root_json.clone(),
+        let mut tracker = ChannelStateTracker {
+            genesis_sha256: input.embedded_genesis_sha256,
+            root: embedded_root,
+            root_raw: input.embedded_root_json.clone(),
             ts_raw,
             snap_raw,
             targets_raw,
-        ))
+            persisted: None,
+        };
+        tracker.record_persist_point();
+        Ok(tracker)
     } else {
-        Ok((
-            cached_root,
-            cached.root_json.clone(),
+        Ok(ChannelStateTracker {
+            genesis_sha256: input.embedded_genesis_sha256,
+            root: cached_root,
+            root_raw: cached.root_json.clone(),
             ts_raw,
             snap_raw,
             targets_raw,
-        ))
+            persisted: None,
+        })
     }
 }
 
@@ -342,7 +402,7 @@ fn verify_timestamp_step(
     cached_ts_raw: Option<&str>,
     cached_snap_raw: Option<&str>,
     now_utc: crate::types::UnixSeconds,
-) -> Result<(ParsedTimestamp, String, Option<ParsedSnapshot>), VerifyError> {
+) -> Result<(ParsedTimestamp, Option<String>, Option<ParsedSnapshot>), VerifyError> {
     let new_ts = parse_timestamp_metadata(fetched_timestamp_json)?;
     verify_role_signatures(
         &new_ts.canonical_signed,
@@ -351,7 +411,7 @@ fn verify_timestamp_step(
         &current_root.keys,
     )?;
 
-    let (active_ts, active_ts_raw) = if let Some(raw_cached_ts) = cached_ts_raw {
+    let (active_ts, new_ts_raw) = if let Some(raw_cached_ts) = cached_ts_raw {
         let cached_ts = parse_timestamp_metadata(raw_cached_ts)?;
         verify_role_signatures(
             &cached_ts.canonical_signed,
@@ -361,16 +421,16 @@ fn verify_timestamp_step(
         )?;
         match new_ts.version.cmp(&cached_ts.version) {
             Ordering::Less => return Err(VerifyError::TimestampRollback),
-            Ordering::Equal => (cached_ts, raw_cached_ts.to_owned()),
+            Ordering::Equal => (cached_ts, None),
             Ordering::Greater => {
                 if new_ts.snapshot_meta.version < cached_ts.snapshot_meta.version {
                     return Err(VerifyError::SnapshotRollback);
                 }
-                (new_ts, fetched_timestamp_json.to_owned())
+                (new_ts, Some(fetched_timestamp_json.to_owned()))
             }
         }
     } else {
-        (new_ts, fetched_timestamp_json.to_owned())
+        (new_ts, Some(fetched_timestamp_json.to_owned()))
     };
 
     // Unconditional freshness check (for BOTH new and retained equal-version active_timestamp).
@@ -395,7 +455,7 @@ fn verify_timestamp_step(
         None
     };
 
-    Ok((active_ts, active_ts_raw, trusted_cached_snap))
+    Ok((active_ts, new_ts_raw, trusted_cached_snap))
 }
 
 fn verify_snapshot_step(
@@ -405,7 +465,7 @@ fn verify_snapshot_step(
     cached_snap_raw: Option<&str>,
     fetched_snapshot_json: Option<&str>,
     now_utc: crate::types::UnixSeconds,
-) -> Result<(ParsedSnapshot, String), VerifyError> {
+) -> Result<(ParsedSnapshot, Option<String>), VerifyError> {
     let expected = active_ts.snapshot_meta;
 
     // Expiry-checked cached snapshot reuse.
@@ -417,7 +477,7 @@ fn verify_snapshot_step(
             if cached_snap.expires <= now_utc {
                 return Err(VerifyError::SnapshotExpired);
             }
-            return Ok((cached_snap.clone(), raw_cached.to_owned()));
+            return Ok((cached_snap.clone(), None));
         }
     }
 
@@ -457,7 +517,7 @@ fn verify_snapshot_step(
         return Err(VerifyError::SnapshotExpired);
     }
 
-    Ok((new_snap, raw_fetched.to_owned()))
+    Ok((new_snap, Some(raw_fetched.to_owned())))
 }
 
 fn verify_targets_step(
@@ -466,7 +526,7 @@ fn verify_targets_step(
     cached_targets_raw: Option<&str>,
     fetched_targets_json: Option<&str>,
     now_utc: crate::types::UnixSeconds,
-) -> Result<(ParsedTargets, String), VerifyError> {
+) -> Result<(ParsedTargets, Option<String>), VerifyError> {
     let expected = active_snap.targets_meta;
 
     // Expiry-checked cached targets reuse when raw bytes match expected length & SHA-256.
@@ -487,7 +547,7 @@ fn verify_targets_step(
         if cached_targets.expires <= now_utc {
             return Err(VerifyError::TargetsExpired);
         }
-        return Ok((cached_targets, raw_cached.to_owned()));
+        return Ok((cached_targets, None));
     }
 
     let raw_fetched = fetched_targets_json.ok_or(VerifyError::TargetsMetaMissing)?;
@@ -517,7 +577,7 @@ fn verify_targets_step(
         return Err(VerifyError::TargetsExpired);
     }
 
-    Ok((new_targets, raw_fetched.to_owned()))
+    Ok((new_targets, Some(raw_fetched.to_owned())))
 }
 
 fn verify_target_selection_step(
@@ -564,13 +624,11 @@ fn verify_target_selection_step(
     if build_cmp != semver_cmp {
         return Err(VerifyError::VersionInconsistency);
     }
-    match semver_cmp {
-        Ordering::Less => return Err(VerifyError::VersionDowngrade),
-        Ordering::Equal if !exp.allow_same_version => return Err(VerifyError::VersionDowngrade),
-        Ordering::Equal | Ordering::Greater => {}
+    if semver_cmp == Ordering::Less {
+        return Err(VerifyError::VersionDowngrade);
     }
 
-    // Android package ID and monotonic versionCode enforcement when requested by caller.
+    // Fail-closed Android package ID and monotonic versionCode enforcement.
     verify_android_target_fields(
         exp.android_package_id.as_deref(),
         exp.installed_android_version_code,
@@ -578,6 +636,13 @@ fn verify_target_selection_step(
         custom.android_version_code,
         semver_cmp,
     )?;
+
+    if semver_cmp == Ordering::Equal && !exp.allow_same_version {
+        return Ok(VerifyStatus::UpToDate {
+            version: custom.version,
+            monotonic_build: custom.monotonic_build,
+        });
+    }
 
     if let (Some(min_updater_str), Some(min_updater_ver)) =
         (&custom.min_updater_version, &min_updater_semver)
@@ -613,7 +678,12 @@ fn verify_android_target_fields(
     expected_order: Ordering,
 ) -> Result<(), VerifyError> {
     match (expected_pkg, installed_code) {
-        (None, None) => Ok(()),
+        (None, None) => {
+            if target_pkg.is_some() || target_code.is_some() {
+                return Err(VerifyError::TargetMetadataMismatch);
+            }
+            Ok(())
+        }
         (Some(exp_pkg), Some(inst_code)) => {
             if exp_pkg.is_empty() || inst_code == 0 {
                 return Err(VerifyError::InvalidInput);
@@ -890,7 +960,7 @@ mod tests {
     fn step6_uses_semver_precedence_ignoring_build_metadata() {
         let path = "stable/keepasswm-desktop/1.0.0/app.AppImage";
 
-        // 1.0.0+b and 1.0.0+a have equal SemVer precedence -> same-version rejected unless allow_same_version=true.
+        // 1.0.0+b and 1.0.0+a have equal SemVer precedence -> UpToDate when allow_same_version=false, Verified when true.
         let (mut input, targets) = make_step6_fixture(
             &Step6TargetSpec {
                 target_path: path,
@@ -906,7 +976,10 @@ mod tests {
         );
         assert_eq!(
             verify_target_selection_step(&input, &targets),
-            Err(VerifyError::VersionDowngrade)
+            Ok(VerifyStatus::UpToDate {
+                version: "1.0.0+b".to_owned(),
+                monotonic_build: MonotonicBuild::new(10).unwrap(),
+            })
         );
         input.expected_target.allow_same_version = true;
         assert!(matches!(
@@ -952,5 +1025,79 @@ mod tests {
             verify_target_selection_step(&input, &targets),
             Ok(VerifyStatus::Verified(_))
         ));
+    }
+
+    #[test]
+    fn step6_rejects_omitted_android_expectations_fail_closed_and_validates_android_up_to_date() {
+        // L1: Whenever target declares android_package_id OR android_version_code (either or both),
+        // caller passing (None, None) MUST fail closed with TargetMetadataMismatch.
+        for (tgt_pkg, tgt_code) in [
+            (Some("io.github.wmdanor.keepasswm"), Some(200_u64)),
+            (Some("io.github.wmdanor.keepasswm"), None),
+            (None, Some(200_u64)),
+        ] {
+            assert_eq!(
+                verify_android_target_fields(None, None, tgt_pkg, tgt_code, Ordering::Greater),
+                Err(VerifyError::TargetMetadataMismatch)
+            );
+        }
+        assert_eq!(
+            verify_android_target_fields(None, None, None, None, Ordering::Greater),
+            Ok(())
+        );
+
+        // Up-to-date Android target MUST still validate android_package_id and android_version_code.
+        let apk_path = "stable/keepasswm-android/2.0.0/app.apk";
+        let mut android_exp = TargetExpectation {
+            target_path: apk_path.to_owned(),
+            repo: "keepasswm-android".to_owned(),
+            platform: "android-arm64".to_owned(),
+            artifact_kind: "apk".to_owned(),
+            installed_version: "2.0.0".to_owned(),
+            installed_monotonic_build: MonotonicBuild::new(20).unwrap(),
+            allow_same_version: false,
+            android_package_id: Some("io.github.wmdanor.keepasswm".to_owned()),
+            installed_android_version_code: Some(200),
+        };
+        let (input, targets) = make_step6_fixture(
+            &Step6TargetSpec {
+                target_path: apk_path,
+                repo: "keepasswm-android",
+                platform: "android-arm64",
+                artifact_kind: "apk",
+                target_version: "2.0.0",
+                target_build: 20,
+                min_updater_version: None,
+                target_android: Some(("io.github.wmdanor.keepasswm", 200)),
+            },
+            android_exp.clone(),
+        );
+        assert_eq!(
+            verify_target_selection_step(&input, &targets),
+            Ok(VerifyStatus::UpToDate {
+                version: "2.0.0".to_owned(),
+                monotonic_build: MonotonicBuild::new(20).unwrap(),
+            })
+        );
+
+        // Equal SemVer/build with mismatched Android package ID MUST still fail closed!
+        android_exp.android_package_id = Some("io.github.wmdanor.keepasswm_nonet".to_owned());
+        let (input_wrong_pkg, targets_wrong_pkg) = make_step6_fixture(
+            &Step6TargetSpec {
+                target_path: apk_path,
+                repo: "keepasswm-android",
+                platform: "android-arm64",
+                artifact_kind: "apk",
+                target_version: "2.0.0",
+                target_build: 20,
+                min_updater_version: None,
+                target_android: Some(("io.github.wmdanor.keepasswm", 200)),
+            },
+            android_exp,
+        );
+        assert_eq!(
+            verify_target_selection_step(&input_wrong_pkg, &targets_wrong_pkg),
+            Err(VerifyError::TargetMetadataMismatch)
+        );
     }
 }
